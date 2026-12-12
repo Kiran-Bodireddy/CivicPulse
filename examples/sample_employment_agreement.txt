@@ -1,0 +1,15 @@
+EMPLOYMENT APPOINTMENT AGREEMENT (BENGALURU, KARNATAKA)
+
+1. Compensation: The Employee shall receive a gross monthly salary of Rs. 95,000 payable on the last working day of each month.
+
+2. Confidentiality: The Employee shall not disclose proprietary source code or customer lists to unauthorized third parties during or after employment.
+
+3. Post-Termination Non-Compete: For 24 months after termination or resignation for any reason, the Employee shall not join any competing software company or start a similar business anywhere in India.
+
+4. Training Bond Penalty: The Employee agrees to a minimum service period of 36 months; resigning earlier triggers a flat Rs. 5,00,000 penalty regardless of actual onboarding or training cost incurred.
+
+5. Forfeiture of Wages: If the Employee leaves without serving 90 days' notice, the Company may forfeit all earned but unpaid salary and reimbursements.
+
+6. Intellectual Property: All software, writings, and personal side projects created by the Employee on weekends or holidays using personal devices shall belong exclusively to the Company.
+
+7. Dispute Resolution: Any dispute shall be referred to a Sole Arbitrator appointed exclusively by the Managing Director of the Company.

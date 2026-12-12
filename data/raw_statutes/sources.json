@@ -1,0 +1,68 @@
+{
+  "description": "Official Indian statutory sources for Rental & Employment Agreement Auditing (Central Acts + Model Tenancy Act 2021).",
+  "kanoonhq_open_laws": {
+    "parquet_url": "https://huggingface.co/datasets/kanoonhq/open-laws/resolve/main/indian_central_act_sections.parquet",
+    "local_file": "kanoonhq_central_sections.parquet",
+    "acts": [
+      {"act_id": "A1872-9", "act": "Indian Contract Act, 1872", "year": 1872, "domains": ["general", "rental", "employment"]},
+      {"act_id": "A1882-4", "act": "Transfer of Property Act, 1882", "year": 1882, "domains": ["rental"]},
+      {"act_id": "A1908-16", "act": "Registration Act, 1908", "year": 1908, "domains": ["rental", "general"]},
+      {"act_id": "A1899-2", "act": "Indian Stamp Act, 1899", "year": 1899, "domains": ["general", "rental", "employment"]},
+      {"act_id": "A1963-47", "act": "Specific Relief Act, 1963", "year": 1963, "domains": ["general", "rental", "employment"]},
+      {"act_id": "A2000-21", "act": "Information Technology Act, 2000", "year": 2000, "domains": ["general", "rental", "employment"]},
+      {"act_id": "A1996-26", "act": "Arbitration and Conciliation Act, 1996", "year": 1996, "domains": ["general", "rental", "employment"]},
+      {"act_id": "A2019-35", "act": "Consumer Protection Act, 2019", "year": 2019, "domains": ["general", "rental"]},
+      {"act_id": "A1957-14", "act": "Copyright Act, 1957", "year": 1957, "domains": ["employment"]},
+      {"act_id": "A1936-4", "act": "Payment of Wages Act, 1936", "year": 1936, "domains": ["employment"]},
+      {"act_id": "A1948-11", "act": "Minimum Wages Act, 1948", "year": 1948, "domains": ["employment"]},
+      {"act_id": "A1970-37", "act": "Contract Labour (Regulation and Abolition) Act, 1970", "year": 1970, "domains": ["employment"]}
+    ]
+  },
+  "sources": [
+    {
+      "slug": "dpdp_act_2023",
+      "act": "Digital Personal Data Protection Act, 2023",
+      "year": 2023,
+      "jurisdiction": "Central",
+      "domain": ["general", "employment"],
+      "official_portal": "https://prsindia.org/files/bills_acts/bills_parliament/2023/Digital_Personal_Data_Protection_Act,_2023.pdf",
+      "notes": "Notice, consent, and Data Principal rights for personal data collected in agreements."
+    },
+    {
+      "slug": "code_on_wages_2019",
+      "act": "Code on Wages, 2019",
+      "year": 2019,
+      "jurisdiction": "Central",
+      "domain": ["employment"],
+      "official_portal": "https://prsindia.org/files/bills_acts/bills_parliament/2019/Code%20on%20Wages,%202019.pdf",
+      "notes": "Section 18 restricting unauthorized deductions from employee wages."
+    },
+    {
+      "slug": "industrial_relations_code_2020",
+      "act": "Industrial Relations Code, 2020",
+      "year": 2020,
+      "jurisdiction": "Central",
+      "domain": ["employment"],
+      "official_portal": "https://prsindia.org/files/bills_acts/bills_parliament/2020/INDUSTRIAL%20RELATIONS%20CODE,%202020.pdf",
+      "notes": "Standing orders, lay-off, retrenchment, and dispute settlement."
+    },
+    {
+      "slug": "code_on_social_security_2020",
+      "act": "Code on Social Security, 2020",
+      "year": 2020,
+      "jurisdiction": "Central",
+      "domain": ["employment"],
+      "official_portal": "https://prsindia.org/files/bills_acts/bills_parliament/2020/Code%20On%20Social%20Security,%202020.pdf",
+      "notes": "Fixed-term employment parity and pro-rata gratuity provisions."
+    },
+    {
+      "slug": "osh_code_2020",
+      "act": "Occupational Safety, Health and Working Conditions Code, 2020",
+      "year": 2020,
+      "jurisdiction": "Central",
+      "domain": ["employment"],
+      "official_portal": "https://prsindia.org/files/bills_acts/bills_parliament/2020/Occupational%20Safety,%20Health%20And%20Working%20Conditions%20Code,%202020_1.pdf",
+      "notes": "Section 6(1)(f) mandating formal appointment letters."
+    }
+  ]
+}

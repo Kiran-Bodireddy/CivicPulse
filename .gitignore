@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+dist/
+build/
+
+# Downloaded raw statute PDFs/Parquet (reproducible via `python -m civicpulse.cli download-statutes`)
+data/raw_statutes/*.pdf
+data/raw_statutes/*.parquet
+
+# Fine-tuned model weights / Colab adapter outputs
+qwen25-3b-indian-legal-*/
+*.zip
+*.gguf
+*.safetensors

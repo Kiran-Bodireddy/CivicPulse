@@ -19,15 +19,18 @@ SYSTEM_PROMPT = (
 )
 
 
-def format_retrieved_context(statutes: list[StatuteSection]) -> str:
-    """Render retrieved statutes in a deterministic, citable block."""
+def format_retrieved_context(statutes: list[StatuteSection], max_chars_per_statute: int = 600) -> str:
+    """Render retrieved statutes in a deterministic, bounded citable block."""
     if not statutes:
         return "None retrieved."
     lines: list[str] = []
     for sec in statutes:
+        snippet = sec.text[:max_chars_per_statute].rstrip()
+        if len(sec.text) > max_chars_per_statute:
+            snippet += "..."
         lines.append(
             f"- [{sec.act} | Section {sec.section} | Jurisdiction: {sec.jurisdiction}] "
-            f"{sec.title}: {sec.text}"
+            f"{sec.title}: {snippet}"
         )
     return "\n".join(lines)
 

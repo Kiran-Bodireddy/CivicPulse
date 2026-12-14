@@ -24,6 +24,10 @@ python -m civicpulse.cli audit --text "1. Post-termination non-compete for 24 mo
 ### Launch Web UI or REST API
 
 ```powershell
+# Fine-tune InLegalBERT locally on CPU (~7 min) and benchmark vs rule baseline
+$env:KMP_DUPLICATE_LIB_OK="TRUE"
+python -m civicpulse.cli train-cpu --epochs 8
+
 # Interactive Web UI (drag-and-drop PDF, Word, Images, or raw text)
 python -m civicpulse.cli ui
 

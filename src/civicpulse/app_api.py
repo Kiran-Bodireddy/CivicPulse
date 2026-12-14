@@ -8,9 +8,10 @@ from functools import lru_cache
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from civicpulse.auditor import AgreementAuditor, HFLoraAnalyzer
+from civicpulse.auditor import AgreementAuditor, HFLoraAnalyzer, InLegalBERTAnalyzer
 from civicpulse.rag.loader import SUPPORTED_EXTENSIONS
 from civicpulse.schemas import AuditReport, StatuteSection
+from civicpulse.training.inlegalbert_trainer import DEFAULT_CPU_MODEL_DIR
 
 app = FastAPI(
     title="CivicPulse — Indian Agreement Auditor API",
@@ -35,8 +36,11 @@ class StatuteSearchRequest(BaseModel):
 @lru_cache(maxsize=1)
 def get_auditor() -> AgreementAuditor:
     adapter = os.environ.get("CIVICPULSE_ADAPTER_PATH")
-    analyzer = HFLoraAnalyzer(adapter) if adapter else None
-    return AgreementAuditor(analyzer=analyzer)
+    if adapter:
+        return AgreementAuditor(analyzer=HFLoraAnalyzer(adapter))
+    if DEFAULT_CPU_MODEL_DIR.exists():
+        return AgreementAuditor(analyzer=InLegalBERTAnalyzer(DEFAULT_CPU_MODEL_DIR))
+    return AgreementAuditor()
 
 
 @app.get("/health")

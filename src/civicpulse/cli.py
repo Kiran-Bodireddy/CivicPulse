@@ -12,12 +12,13 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from civicpulse.auditor import AgreementAuditor, HFLoraAnalyzer
+from civicpulse.auditor import AgreementAuditor, HFLoraAnalyzer, InLegalBERTAnalyzer
 from civicpulse.eval import evaluate_auditor
 from civicpulse.statutes.downloader import download_all_statutes
 from civicpulse.statutes.ingest import ingest_all_from_manifest, ingest_bare_act_file
 from civicpulse.statutes.seed_corpus import export_seed_corpus
 from civicpulse.training.dataset_builder import build_datasets
+from civicpulse.training.inlegalbert_trainer import DEFAULT_CPU_MODEL_DIR, train_inlegalbert_cpu
 
 app = typer.Typer(help="CivicPulse: Reliable Indian Agreement & Contract Auditor")
 console = Console()
@@ -36,6 +37,9 @@ def audit(
     adapter_path: Optional[str] = typer.Option(
         None, help="Optional path to fine-tuned Qwen2.5-3B LoRA adapter"
     ),
+    inlegalbert_path: Optional[Path] = typer.Option(
+        None, help="Optional path to CPU-trained InLegalBERT model dir"
+    ),
     json_out: bool = typer.Option(False, "--json", help="Print raw JSON report"),
 ) -> None:
     """Audit an Indian rental or employment agreement from PDF, Word, image, or raw text."""
@@ -43,7 +47,14 @@ def audit(
         console.print("[red]Provide either a file path or --text '...'[/red]")
         raise typer.Exit(code=2)
 
-    analyzer = HFLoraAnalyzer(adapter_path) if adapter_path else None
+    analyzer = None
+    if adapter_path:
+        analyzer = HFLoraAnalyzer(adapter_path)
+    elif inlegalbert_path:
+        analyzer = InLegalBERTAnalyzer(inlegalbert_path)
+    elif DEFAULT_CPU_MODEL_DIR.exists():
+        analyzer = InLegalBERTAnalyzer(DEFAULT_CPU_MODEL_DIR)
+
     auditor = AgreementAuditor(analyzer=analyzer)
     if file is not None:
         report = auditor.audit_file(file, domain_override=domain, state_override=state)
@@ -174,9 +185,23 @@ def build_dataset_cmd() -> None:
 
 
 @app.command("eval")
-def eval_cmd() -> None:
+def eval_cmd(
+    inlegalbert_path: Optional[Path] = typer.Option(
+        None, help="Optional CPU-trained InLegalBERT model dir to evaluate"
+    ),
+) -> None:
     """Run the held-out reliability benchmark (citation validity, abstention, recall)."""
-    metrics = evaluate_auditor()
+    target_dir = inlegalbert_path or (
+        DEFAULT_CPU_MODEL_DIR if DEFAULT_CPU_MODEL_DIR.exists() else None
+    )
+    baseline = evaluate_auditor(AgreementAuditor())
+    _print_eval_panel("RuleAssistedAnalyzer Baseline", baseline)
+    if target_dir is not None:
+        bert_metrics = evaluate_auditor(AgreementAuditor(analyzer=InLegalBERTAnalyzer(target_dir)))
+        _print_eval_panel(f"Fine-Tuned InLegalBERT ({target_dir.name})", bert_metrics)
+
+
+def _print_eval_panel(title: str, metrics) -> None:
     console.print(
         Panel.fit(
             f"Cases: {metrics.total_cases}\n"
@@ -185,9 +210,28 @@ def eval_cmd() -> None:
             f"Citation Validity Rate: {metrics.citation_validity_rate:.1%}\n"
             f"Expected Citation Recall: {metrics.expected_citation_recall:.1%}\n"
             f"Quote Grounding Rate: {metrics.quote_grounding_rate:.1%}",
-            title="CivicPulse Reliability Benchmark",
+            title=title,
         )
     )
+
+
+@app.command("train-cpu")
+def train_cpu(
+    epochs: int = typer.Option(6, help="Number of training epochs on local CPU"),
+    batch_size: int = typer.Option(16, help="Mini-batch size"),
+    output_dir: Path = typer.Option(DEFAULT_CPU_MODEL_DIR, help="Output directory for model"),
+) -> None:
+    """Fine-tune law-ai/InLegalBERT locally on CPU and benchmark against baseline."""
+    console.print("[cyan]Fine-tuning law-ai/InLegalBERT locally on CPU...[/cyan]")
+    res = train_inlegalbert_cpu(output_dir=output_dir, epochs=epochs, batch_size=batch_size)
+    console.print(
+        f"[green]Training finished in {res.elapsed_seconds}s | "
+        f"samples={res.train_samples} | final_loss={res.final_loss} | saved={res.output_dir}[/green]"
+    )
+    baseline = evaluate_auditor(AgreementAuditor())
+    bert_metrics = evaluate_auditor(AgreementAuditor(analyzer=InLegalBERTAnalyzer(res.output_dir)))
+    _print_eval_panel("RuleAssistedAnalyzer Baseline", baseline)
+    _print_eval_panel("Fine-Tuned InLegalBERT (Local CPU)", bert_metrics)
 
 
 @app.command("serve-api")

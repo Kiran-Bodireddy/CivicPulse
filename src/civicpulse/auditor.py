@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -336,6 +337,123 @@ class RuleAssistedAnalyzer:
             plain_english="This clause appears standard against the indexed Central statutory checks.",
             citations=default_cits,
             suggested_redline="",
+        )
+
+
+class InLegalBERTAnalyzer:
+    """Local CPU inference backend using fine-tuned law-ai/InLegalBERT."""
+
+    def __init__(self, model_dir: Path | str) -> None:
+        os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+        import torch
+        from transformers import AutoTokenizer
+
+        from civicpulse.training.inlegalbert_trainer import (
+            InLegalBERTMultiTask,
+            format_bert_input,
+        )
+
+        self._torch = torch
+        self._format_input = format_bert_input
+        model_path = Path(model_dir)
+        self.meta = json.loads((model_path / "label_meta.json").read_text(encoding="utf-8"))
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path)
+        self.model = InLegalBERTMultiTask(
+            model_name=self.meta["base_model"],
+            num_risks=len(self.meta["risk_labels"]),
+            num_citations=len(self.meta["citation_labels"]),
+        )
+        state = torch.load(model_path / "model_state.pt", map_location="cpu", weights_only=True)
+        self.model.load_state_dict(state)
+        self.model.eval()
+
+    def analyze_clause(
+        self,
+        clause: AgreementClause,
+        domain: str,
+        detected_state: str | None,
+        retrieved_statutes: list[StatuteSection],
+    ) -> ClauseFinding:
+        text = self._format_input(domain, detected_state, clause.text)
+        enc = self.tokenizer(
+            text,
+            truncation=True,
+            max_length=int(self.meta.get("max_len", 160)),
+            return_tensors="pt",
+        )
+        with self._torch.no_grad():
+            risk_logits, cit_logits = self.model(enc["input_ids"], enc["attention_mask"])
+            risk_idx = int(self._torch.argmax(risk_logits, dim=-1).item())
+            cit_probs = self._torch.sigmoid(cit_logits)[0].tolist()
+
+        risk_str = self.meta["risk_labels"][risk_idx]
+        risk_level = RiskLevel(risk_str)
+
+        citations: list[CitationRef] = []
+        cit_keys: list[str] = []
+        if risk_level != RiskLevel.ABSTAIN:
+            for lbl, prob in zip(self.meta["citation_labels"], cit_probs):
+                if prob >= 0.45:
+                    act, sec = lbl.split("::", 1)
+                    citations.append(CitationRef(act=act, section=sec))
+                    cit_keys.append(lbl)
+
+            # If risky/safe and no threshold exceeded, fall back to highest-scoring citation if > 0.25
+            if not citations and cit_probs:
+                best_i = max(range(len(cit_probs)), key=lambda i: cit_probs[i])
+                if cit_probs[best_i] >= 0.25:
+                    lbl = self.meta["citation_labels"][best_i]
+                    act, sec = lbl.split("::", 1)
+                    citations.append(CitationRef(act=act, section=sec))
+                    cit_keys.append(lbl)
+
+        lookup_key = f"{risk_str}|" + ",".join(sorted(cit_keys))
+        bank = self.meta.get("template_bank", {})
+        tmpl = bank.get(lookup_key)
+        if tmpl is None:
+            # Partial match on risk + first citation
+            for k, v in bank.items():
+                if k.startswith(f"{risk_str}|") and any(ck in k for ck in cit_keys):
+                    tmpl = v
+                    break
+
+        if tmpl is not None:
+            issue_summary = tmpl["issue_summary"]
+            plain_english = tmpl["plain_english"]
+            suggested_redline = tmpl["suggested_redline"]
+            abstention_reason = tmpl.get("abstention_reason")
+        elif risk_level == RiskLevel.ABSTAIN:
+            state_label = detected_state.title() if detected_state else "this jurisdiction"
+            issue_summary = f"State-specific law for {state_label} cannot be verified from this corpus."
+            plain_english = (
+                f"Cannot verify this clause reliably because {state_label} state-specific rules "
+                "are outside this Central + Model Tenancy Act starter corpus."
+            )
+            suggested_redline = "Verify against the applicable State Act before signing."
+            abstention_reason = issue_summary
+        else:
+            issue_summary = (
+                "Potential statutory risk detected by InLegalBERT."
+                if risk_level == RiskLevel.HIGH
+                else "No statutory red flags detected in this clause."
+            )
+            plain_english = (
+                retrieved_statutes[0].text[:240]
+                if retrieved_statutes
+                else "Classified by fine-tuned InLegalBERT."
+            )
+            suggested_redline = ""
+            abstention_reason = None
+
+        return ClauseFinding(
+            clause_id=clause.clause_id,
+            clause_quote=clause.text,
+            risk_level=risk_level,
+            issue_summary=issue_summary,
+            plain_english=plain_english,
+            citations=citations,
+            suggested_redline=suggested_redline,
+            abstention_reason=abstention_reason,
         )
 
 

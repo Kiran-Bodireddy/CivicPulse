@@ -6,10 +6,11 @@ from pathlib import Path
 
 import streamlit as st
 
-from civicpulse.auditor import AgreementAuditor, HFLoraAnalyzer
+from civicpulse.auditor import AgreementAuditor, HFLoraAnalyzer, InLegalBERTAnalyzer
 from civicpulse.config import PROJECT_ROOT
 from civicpulse.rag.loader import SUPPORTED_EXTENSIONS
 from civicpulse.schemas import AuditReport, RiskLevel
+from civicpulse.training.inlegalbert_trainer import DEFAULT_CPU_MODEL_DIR
 
 st.set_page_config(
     page_title="CivicPulse — Indian Agreement Auditor",
@@ -19,9 +20,12 @@ st.set_page_config(
 
 
 @st.cache_resource
-def load_auditor(adapter_path: str | None) -> AgreementAuditor:
-    analyzer = HFLoraAnalyzer(adapter_path) if adapter_path else None
-    return AgreementAuditor(analyzer=analyzer)
+def load_auditor(backend_mode: str, adapter_path: str | None) -> AgreementAuditor:
+    if backend_mode == "Qwen2.5-3B LoRA Adapter (Colab)" and adapter_path:
+        return AgreementAuditor(analyzer=HFLoraAnalyzer(adapter_path))
+    if backend_mode == "Fine-Tuned InLegalBERT (Local CPU)" and DEFAULT_CPU_MODEL_DIR.exists():
+        return AgreementAuditor(analyzer=InLegalBERTAnalyzer(DEFAULT_CPU_MODEL_DIR))
+    return AgreementAuditor()
 
 
 def _render_report(report: AuditReport) -> None:
@@ -74,16 +78,32 @@ def main() -> None:
 
     with st.sidebar:
         st.header("Settings")
+        cpu_trained = DEFAULT_CPU_MODEL_DIR.exists()
+        backend_choices = (
+            [
+                "Fine-Tuned InLegalBERT (Local CPU)",
+                "RuleAssistedAnalyzer (Baseline)",
+                "Qwen2.5-3B LoRA Adapter (Colab)",
+            ]
+            if cpu_trained
+            else [
+                "RuleAssistedAnalyzer (Baseline)",
+                "Qwen2.5-3B LoRA Adapter (Colab)",
+            ]
+        )
+        backend_mode = st.selectbox("Model Backend", backend_choices)
         domain_opt = st.selectbox("Domain", ["auto", "rental", "employment"])
         state_opt = st.text_input("State override (optional)", placeholder="e.g. uttar pradesh, karnataka")
-        adapter_path = st.text_input(
-            "Fine-tuned LoRA Adapter (optional)",
-            placeholder="e.g. ./qwen25-3b-indian-legal-dpo",
-        )
-        auditor = load_auditor(adapter_path.strip() or None)
+        adapter_path = ""
+        if backend_mode == "Qwen2.5-3B LoRA Adapter (Colab)":
+            adapter_path = st.text_input(
+                "LoRA Adapter Path",
+                placeholder="e.g. ./qwen25-3b-indian-legal-dpo",
+            )
+        auditor = load_auditor(backend_mode, adapter_path.strip() or None)
         st.divider()
         st.write(f"Indexed Indian Statutory Sections: **{len(auditor.statutes)}**")
-        st.write(f"Backend: `{type(auditor.analyzer).__name__}`")
+        st.write(f"Active Backend: `{type(auditor.analyzer).__name__}`")
 
     tab_audit, tab_statutes = st.tabs(["Audit Agreement", "Search Indian Statutes (RAG)"])
 

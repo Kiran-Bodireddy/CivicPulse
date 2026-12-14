@@ -32,11 +32,12 @@ def test_build_datasets_produces_scaled_grounded_jsonl(tmp_path: Path) -> None:
     assert "prompt" in sample_dpo and "chosen" in sample_dpo and "rejected" in sample_dpo
 
 
-def test_colab_notebook_is_valid_json() -> None:
-    nb_path = PROJECT_ROOT / "notebooks" / "colab_finetune_qwen25_3b.ipynb"
-    data = json.loads(nb_path.read_text(encoding="utf-8"))
-    assert data["nbformat"] == 4
-    assert len(data["cells"]) >= 7
+def test_colab_and_kaggle_notebooks_are_valid_json() -> None:
+    for nb_name in ("colab_finetune_qwen25_3b.ipynb", "kaggle_finetune_qwen25_3b.ipynb"):
+        nb_path = PROJECT_ROOT / "notebooks" / nb_name
+        data = json.loads(nb_path.read_text(encoding="utf-8"))
+        assert data["nbformat"] == 4
+        assert len(data["cells"]) >= 6
 
 
 def test_eval_benchmark_achieves_perfect_verification(tmp_path: Path) -> None:

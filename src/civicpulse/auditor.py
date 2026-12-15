@@ -461,6 +461,7 @@ class HFLoraAnalyzer:
     """Inference backend using fine-tuned Qwen2.5-3B-Instruct + LoRA adapter."""
 
     def __init__(self, adapter_path: str, base_model_id: str = BASE_MODEL_ID) -> None:
+        os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
         import torch
         from peft import PeftModel
         from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -468,7 +469,7 @@ class HFLoraAnalyzer:
         self.tokenizer = AutoTokenizer.from_pretrained(base_model_id)
         base = AutoModelForCausalLM.from_pretrained(
             base_model_id,
-            torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
+            dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
             device_map="auto" if torch.cuda.is_available() else None,
         )
         self.model = PeftModel.from_pretrained(base, adapter_path)
@@ -494,19 +495,25 @@ class HFLoraAnalyzer:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
         ]
-        input_ids = self.tokenizer.apply_chat_template(
+        encoded = self.tokenizer.apply_chat_template(
             messages, tokenize=True, add_generation_prompt=True, return_tensors="pt"
-        ).to(self.model.device)
+        )
+        if isinstance(encoded, torch.Tensor):
+            gen_inputs = {"input_ids": encoded.to(self.model.device)}
+        else:
+            encoded = encoded.to(self.model.device)
+            gen_inputs = dict(encoded)
+        prompt_len = gen_inputs["input_ids"].shape[-1]
 
         with torch.no_grad():
             output_ids = self.model.generate(
-                input_ids,
+                **gen_inputs,
                 max_new_tokens=512,
                 do_sample=False,
                 pad_token_id=self.tokenizer.eos_token_id,
             )
         raw_reply = self.tokenizer.decode(
-            output_ids[0][input_ids.shape[-1] :], skip_special_tokens=True
+            output_ids[0][prompt_len:], skip_special_tokens=True
         ).strip()
 
         try:

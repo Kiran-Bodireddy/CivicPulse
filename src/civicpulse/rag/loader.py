@@ -12,7 +12,6 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-import pymupdf
 from bs4 import BeautifulSoup
 from PIL import Image, ImageOps
 
@@ -82,6 +81,8 @@ def _load_image_bytes(data: bytes) -> LoadedDocument:
 
 
 def _load_pdf_bytes(data: bytes) -> LoadedDocument:
+    import pymupdf
+
     doc = pymupdf.open(stream=data, filetype="pdf")
     page_texts: list[str] = []
     ocr_pages = 0

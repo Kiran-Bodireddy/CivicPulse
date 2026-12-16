@@ -6,9 +6,15 @@ import os
 from functools import lru_cache
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from civicpulse.auditor import AgreementAuditor, HFLoraAnalyzer, InLegalBERTAnalyzer
+from civicpulse.auditor import (
+    AgreementAuditor,
+    HFLoraAnalyzer,
+    InLegalBERTAnalyzer,
+    OllamaAnalyzer,
+)
 from civicpulse.rag.loader import SUPPORTED_EXTENSIONS
 from civicpulse.schemas import AuditReport, StatuteSection
 from civicpulse.training.inlegalbert_trainer import DEFAULT_CPU_MODEL_DIR
@@ -17,6 +23,12 @@ app = FastAPI(
     title="CivicPulse — Indian Agreement Auditor API",
     version="0.1.0",
     description="Audits Indian rental & employment agreements across PDF, Word, images (OCR), and raw text with deterministic citation verification.",
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -35,6 +47,9 @@ class StatuteSearchRequest(BaseModel):
 
 @lru_cache(maxsize=1)
 def get_auditor() -> AgreementAuditor:
+    ollama_model = os.environ.get("CIVICPULSE_OLLAMA_MODEL")
+    if ollama_model:
+        return AgreementAuditor(analyzer=OllamaAnalyzer(model_name=ollama_model))
     adapter = os.environ.get("CIVICPULSE_ADAPTER_PATH")
     if adapter:
         return AgreementAuditor(analyzer=HFLoraAnalyzer(adapter))

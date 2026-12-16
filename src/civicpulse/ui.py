@@ -1,172 +1,1451 @@
-"""Streamlit Web UI for CivicPulse Indian Agreement & Contract Auditor."""
+"""Streamlit Web UI for CivicPulse Agreement Auditor with Kamal-inspired selectable themes and red-highlighted PDF viewer."""
 
 from __future__ import annotations
 
+import html
 from pathlib import Path
 
 import streamlit as st
 
-from civicpulse.auditor import AgreementAuditor, HFLoraAnalyzer, InLegalBERTAnalyzer
+from civicpulse.auditor import (
+    AgreementAuditor,
+    HFLoraAnalyzer,
+    InLegalBERTAnalyzer,
+    OllamaAnalyzer,
+    is_ollama_available,
+)
 from civicpulse.config import PROJECT_ROOT
+from civicpulse.pdf_highlighter import annotate_pdf_risks, render_pdf_pages_png
 from civicpulse.rag.loader import SUPPORTED_EXTENSIONS
-from civicpulse.schemas import AuditReport, RiskLevel
+from civicpulse.schemas import AuditReport, ClauseFinding, RiskLevel
 from civicpulse.training.inlegalbert_trainer import DEFAULT_CPU_MODEL_DIR
 
 st.set_page_config(
-    page_title="CivicPulse — Indian Agreement Auditor",
-    page_icon="⚖️",
+    page_title="CivicPulse | Agreement Auditor",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
+
+_THEMES: dict[str, dict[str, str]] = {
+    "Light": {
+        "bg": "#ffffff",
+        "bg_grad": "radial-gradient(90% 50% at 50% 0%, #f6efe0 0%, #ffffff 60%)",
+        "sidebar": "#f5f5f7",
+        "card": "#ffffff",
+        "panel": "#fffdf5",
+        "ink": "#111111",
+        "ink_2": "#424242",
+        "muted": "#71717a",
+        "border": "#111111",
+        "shadow": "5px 5px 0 #111111",
+        "shadow_hover": "8px 8px 0 #111111",
+        "bento": "linear-gradient(155deg, #1b1b1e 0%, #0f0f11 100%)",
+        "bento_ink": "#f2f1ec",
+        "bento_soft": "rgba(242, 241, 236, 0.68)",
+        "conic_a": "#ef5533",
+        "conic_b": "#ffc700",
+        "conic_c": "#1bc47d",
+        "accent": "#ef5533",
+        "grid_line": "rgba(17, 17, 17, 0.055)",
+        "header_bg": "rgba(255, 255, 255, 0.84)",
+        "quote_bg": "#f5f5f7",
+        "cta_bg": "#111111",
+        "cta_fg": "#ffffff",
+    },
+    "Dark": {
+        "bg": "#0f0f12",
+        "bg_grad": "radial-gradient(85% 55% at 50% 0%, #192038 0%, #0f0f12 62%)",
+        "sidebar": "#15151a",
+        "card": "#18181f",
+        "panel": "#1d1e27",
+        "ink": "#f2f1ec",
+        "ink_2": "rgba(242, 241, 236, 0.78)",
+        "muted": "#9294a3",
+        "border": "rgba(255, 255, 255, 0.16)",
+        "shadow": "0 18px 42px -24px rgba(0, 0, 0, 0.92)",
+        "shadow_hover": "0 24px 52px -20px rgba(24, 160, 251, 0.25)",
+        "bento": "linear-gradient(155deg, #1b1d29 0%, #111218 100%)",
+        "bento_ink": "#f2f1ec",
+        "bento_soft": "rgba(242, 241, 236, 0.66)",
+        "conic_a": "#18a0fb",
+        "conic_b": "#6465ed",
+        "conic_c": "#1bc47d",
+        "accent": "#18a0fb",
+        "grid_line": "rgba(255, 255, 255, 0.04)",
+        "header_bg": "rgba(15, 15, 18, 0.82)",
+        "quote_bg": "#121218",
+        "cta_bg": "#f2f1ec",
+        "cta_fg": "#0f0f12",
+    },
+}
+
+
+def _build_theme_css(theme_name: str) -> str:
+    t = _THEMES.get(theme_name, _THEMES["Light"])
+    is_dark = theme_name == "Dark"
+    input_bg = "#121218" if is_dark else "#ffffff"
+    pill_border = "rgba(255, 255, 255, 0.2)" if is_dark else t["border"]
+    return f"""
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter+Tight:wght@500;600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+  @property --cp-spin {{
+    syntax: "<angle>";
+    inherits: false;
+    initial-value: 0deg;
+  }}
+
+  :root {{
+    --cp-bg: {t["bg"]};
+    --cp-card: {t["card"]};
+    --cp-panel: {t["panel"]};
+    --cp-ink: {t["ink"]};
+    --cp-ink-2: {t["ink_2"]};
+    --cp-muted: {t["muted"]};
+    --cp-border: {t["border"]};
+    --cp-shadow: {t["shadow"]};
+    --cp-shadow-hover: {t["shadow_hover"]};
+    --cp-accent: {t["accent"]};
+    --cp-bento-ink: {t["bento_ink"]};
+    --cp-bento-soft: {t["bento_soft"]};
+    --kf-orange: #ef5533;
+    --kf-green: #1bc47d;
+    --kf-blue: #18a0fb;
+    --kf-yellow: #ffc700;
+    --kf-display: 'Inter Tight', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    --kf-serif: 'Instrument Serif', Georgia, serif;
+    --kf-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    --kf-mono: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+    --kf-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --kf-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  }}
+
+  html, body, .stApp {{
+    scroll-behavior: smooth;
+    background: {t["bg_grad"]};
+    background-color: var(--cp-bg);
+    color: var(--cp-ink);
+    font-family: var(--kf-sans);
+    -webkit-font-smoothing: antialiased;
+  }}
+
+  .stApp::before {{
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background-image:
+      linear-gradient(to right, {t["grid_line"]} 1px, transparent 1px),
+      linear-gradient(to bottom, {t["grid_line"]} 1px, transparent 1px);
+    background-size: 56px 56px;
+    -webkit-mask-image: linear-gradient(to bottom, #000 26%, transparent 86%);
+    mask-image: linear-gradient(to bottom, #000 26%, transparent 86%);
+  }}
+
+  [data-testid="stHeader"] {{
+    background: transparent !important;
+    border-bottom: none !important;
+  }}
+
+  [data-testid="stSidebar"] {{
+    background: {t["sidebar"]} !important;
+    border-right: 1.5px solid {t["border"]};
+  }}
+  [data-testid="stSidebar"] * {{
+    color: var(--cp-ink);
+  }}
+  [data-testid="stSidebar"] [data-testid="stSidebarContent"] {{
+    padding-top: 1.15rem;
+  }}
+
+  /* Make native widgets match selected palette cleanly */
+  .stSelectbox div[data-baseweb="select"] > div,
+  .stTextInput input,
+  .stTextArea textarea,
+  .stMultiSelect div[data-baseweb="select"] > div {{
+    background-color: {input_bg} !important;
+    color: var(--cp-ink) !important;
+    border: 1.25px solid {t["border"]} !important;
+    border-radius: 12px !important;
+  }}
+  .stRadio label, .stCheckbox label, .stSelectbox label, .stTextInput label, .stExpander summary {{
+    color: var(--cp-ink) !important;
+  }}
+  [data-testid="stFileUploaderDropzone"] {{
+    background-color: {input_bg} !important;
+    border: 1.5px dashed {t["border"]} !important;
+    border-radius: 16px !important;
+    color: var(--cp-ink) !important;
+  }}
+  [data-testid="stFileUploaderDropzoneInstructions"] {{
+    display: none !important;
+  }}
+
+  .block-container {{
+    position: relative;
+    z-index: 1;
+    max-width: 1200px;
+    padding-top: 3.65rem !important;
+    padding-bottom: 3rem;
+  }}
+
+  ::-webkit-scrollbar {{ width: 6px; height: 6px; }}
+  ::-webkit-scrollbar-track {{ background: transparent; }}
+  ::-webkit-scrollbar-thumb {{ background: rgba(128, 128, 128, 0.35); border-radius: 999px; }}
+  ::-webkit-scrollbar-thumb:hover {{ background: var(--cp-accent); }}
+
+  /* Pill CTA buttons */
+  .stButton > button,
+  .stDownloadButton > button {{
+    border-radius: 999px !important;
+    font-family: var(--kf-sans);
+    font-weight: 600;
+    font-size: 0.86rem;
+    padding: 0.52rem 1.3rem;
+    border: 1.5px solid {pill_border} !important;
+    background: {t["cta_bg"]} !important;
+    color: {t["cta_fg"]} !important;
+    box-shadow: 3px 3px 0 rgba(0, 0, 0, 0.18);
+    transition: transform 0.32s var(--kf-spring), background 0.2s ease, box-shadow 0.25s ease;
+  }}
+  .stButton > button:hover,
+  .stDownloadButton > button:hover {{
+    background: var(--cp-accent) !important;
+    color: #ffffff !important;
+    transform: translate(-1px, -2px);
+    box-shadow: 5px 5px 0 rgba(0, 0, 0, 0.22);
+  }}
+  .stButton > button:disabled {{
+    opacity: 0.38;
+    box-shadow: none;
+    transform: none;
+  }}
+
+  [data-baseweb="tab-list"] {{
+    gap: 1.35rem;
+    border-bottom: 1px solid {t["border"]};
+  }}
+  [data-baseweb="tab"] {{
+    font-family: var(--kf-mono);
+    font-size: 0.76rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--cp-muted) !important;
+  }}
+  [aria-selected="true"][data-baseweb="tab"] {{
+    color: var(--cp-ink) !important;
+    font-weight: 600;
+  }}
+
+  /* Keyframes */
+  @keyframes kfPulse {{
+    0%, 100% {{ box-shadow: 0 0 0 0 rgba(27, 196, 125, 0.5); }}
+    65% {{ box-shadow: 0 0 0 8px rgba(27, 196, 125, 0); }}
+  }}
+  @keyframes cpSpin {{
+    to {{ --cp-spin: 360deg; }}
+  }}
+  @keyframes kfEnter {{
+    from {{ opacity: 0; transform: translateY(18px) scale(0.985); }}
+    to {{ opacity: 1; transform: none; }}
+  }}
+  @keyframes kfScrollReveal {{
+    from {{ opacity: 0; transform: translateY(24px) scale(0.975); }}
+    to {{ opacity: 1; transform: none; }}
+  }}
+  @keyframes cpGrowX {{
+    from {{ transform: scaleX(0); transform-origin: left; }}
+    to {{ transform: scaleX(1); transform-origin: left; }}
+  }}
+  @keyframes cpGrowY {{
+    from {{ transform: scaleY(0); transform-origin: bottom; }}
+    to {{ transform: scaleY(1); transform-origin: bottom; }}
+  }}
+
+  /* Sidebar brand & tiles */
+  .cp-sb-brand {{
+    background: {t["bento"]};
+    color: var(--cp-bento-ink);
+    border: 1.5px solid {pill_border};
+    border-radius: 18px;
+    padding: 1rem 1.05rem;
+    margin-bottom: 1rem;
+    box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.2);
+  }}
+  .cp-sb-top {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.45rem;
+  }}
+  .cp-sb-name {{
+    font-family: var(--kf-display);
+    font-weight: 800;
+    font-size: 1.25rem;
+    letter-spacing: -0.03em;
+    color: #ffffff !important;
+  }}
+  .cp-sb-name em {{
+    font-family: var(--kf-serif);
+    font-style: italic;
+    font-weight: 400;
+    color: {t["conic_a"]} !important;
+  }}
+  .cp-sb-live {{
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--kf-mono);
+    font-size: 0.62rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #36d995 !important;
+    background: rgba(27, 196, 125, 0.16);
+    border: 1px solid rgba(27, 196, 125, 0.35);
+    padding: 0.16rem 0.5rem;
+    border-radius: 999px;
+  }}
+  .cp-sb-sub {{
+    font-family: var(--kf-mono);
+    font-size: 0.65rem;
+    letter-spacing: 0.05em;
+    color: var(--cp-bento-soft) !important;
+  }}
+  .cp-sb-stats {{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.55rem;
+    margin-top: 0.85rem;
+  }}
+  .cp-sb-tile {{
+    background: var(--cp-card);
+    border: 1.5px solid {pill_border};
+    border-radius: 14px;
+    padding: 0.65rem 0.75rem;
+    box-shadow: 3px 3px 0 rgba(0, 0, 0, 0.16);
+  }}
+  .cp-sb-tile-val {{
+    font-family: var(--kf-display);
+    font-weight: 800;
+    font-size: 1rem;
+    color: var(--cp-ink) !important;
+    line-height: 1.15;
+  }}
+  .cp-sb-tile-lbl {{
+    font-family: var(--kf-mono);
+    font-size: 0.6rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--cp-muted) !important;
+    margin-top: 0.2rem;
+  }}
+
+  /* Hero */
+  .cp-hero {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1rem;
+    border-bottom: 1.5px solid {t["border"]};
+    padding-bottom: 1.15rem;
+    margin-bottom: 1.35rem;
+    animation: kfEnter 0.55s var(--kf-ease) both;
+  }}
+  .cp-brand-head {{
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--kf-display);
+    font-size: clamp(1.35rem, 2.1vw, 1.8rem);
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.05;
+    color: var(--cp-ink);
+    margin: 0 0 0.28rem 0;
+  }}
+  .cp-brand-head em {{
+    font-family: var(--kf-serif);
+    font-style: italic;
+    font-weight: 400;
+    color: var(--cp-accent);
+  }}
+  .cp-kicker-dot {{
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--kf-green);
+    animation: kfPulse 2.1s ease-out infinite;
+  }}
+  .cp-title {{
+    font-family: var(--kf-display);
+    font-size: clamp(2.15rem, 4.1vw, 3.2rem);
+    font-weight: 800;
+    letter-spacing: -0.04em;
+    line-height: 0.98;
+    color: var(--cp-ink);
+    margin: 0;
+  }}
+  .cp-title em {{
+    font-family: var(--kf-serif);
+    font-style: italic;
+    font-weight: 400;
+    color: var(--cp-accent);
+  }}
+  .cp-hero-pills {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }}
+  .cp-hero-badge {{
+    font-family: var(--kf-mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--cp-ink);
+    background: var(--cp-panel);
+    border: 1.5px solid {pill_border};
+    padding: 0.36rem 0.85rem;
+    border-radius: 999px;
+  }}
+
+  /* Conic glowing Executive Bento (inspired by motion-live .mz-card & .mz-edge) */
+  .cp-bento-shell {{
+    position: relative;
+    border-radius: 25px;
+    padding: 2px;
+    margin: 0.85rem 0 1.25rem 0;
+    background: conic-gradient(from var(--cp-spin), transparent 0deg, {t["conic_a"]} 120deg, {t["conic_b"]} 210deg, {t["conic_c"]} 300deg, transparent 360deg);
+    animation: cpSpin 7s linear infinite, kfEnter 0.65s var(--kf-ease) both;
+    box-shadow: 0 24px 48px -24px rgba(0, 0, 0, 0.38);
+  }}
+  .cp-bento-dark {{
+    position: relative;
+    background: {t["bento"]};
+    color: var(--cp-bento-ink);
+    border-radius: 23px;
+    padding: 1.5rem 1.7rem;
+    display: grid;
+    grid-template-columns: 1.05fr 1fr;
+    gap: 1.6rem;
+    align-items: center;
+    overflow: hidden;
+  }}
+  .cp-bento-dark::before {{
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1.2px);
+    background-size: 18px 18px;
+    pointer-events: none;
+  }}
+  @media (max-width: 900px) {{
+    .cp-bento-dark {{ grid-template-columns: 1fr; }}
+  }}
+  .cp-verdict-num {{
+    font-family: var(--kf-display);
+    font-weight: 800;
+    font-size: clamp(2.35rem, 4.2vw, 3.35rem);
+    letter-spacing: -0.045em;
+    line-height: 0.96;
+    margin: 0.35rem 0 0.7rem 0;
+  }}
+  .cp-bento-chips {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }}
+  .cp-bento-chip {{
+    font-family: var(--kf-mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 0.28rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--cp-bento-ink);
+  }}
+  .cp-bar-track {{
+    height: 12px;
+    width: 100%;
+    border-radius: 999px;
+    overflow: hidden;
+    display: flex;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    margin: 0.55rem 0 0.65rem 0;
+    animation: cpGrowX 0.75s var(--kf-ease) both;
+  }}
+  .cp-spark-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(46px, 1fr));
+    gap: 0.55rem;
+    align-items: end;
+    height: 86px;
+    padding-top: 0.5rem;
+  }}
+  .cp-spark-col {{
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.28rem;
+    height: 100%;
+    justify-content: flex-end;
+  }}
+  .cp-spark-bar {{
+    width: 100%;
+    min-height: 6px;
+    border-radius: 7px 7px 3px 3px;
+    animation: cpGrowY 0.75s var(--kf-ease) both;
+  }}
+  .cp-spark-lbl {{
+    font-family: var(--kf-mono);
+    font-size: 0.64rem;
+    color: var(--cp-bento-soft);
+  }}
+
+  /* Insights Grid */
+  .cp-insights-grid {{
+    display: grid;
+    grid-template-columns: 1.2fr 0.8fr;
+    gap: 1.1rem;
+    margin-bottom: 1.35rem;
+    align-items: stretch;
+  }}
+  @media (max-width: 960px) {{
+    .cp-insights-grid {{ grid-template-columns: 1fr; }}
+  }}
+  .cp-panel {{
+    background: var(--cp-panel);
+    border: 1.5px solid {pill_border};
+    border-radius: 22px;
+    padding: 1.2rem 1.35rem;
+    box-shadow: var(--cp-shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }}
+  .cp-prio-item {{
+    background: var(--cp-card);
+    border: 1.25px solid {pill_border};
+    border-radius: 14px;
+    padding: 0.78rem 0.92rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.28rem;
+  }}
+  .cp-cat-row {{ display: flex; flex-direction: column; gap: 0.25rem; }}
+  .cp-cat-head {{
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--cp-ink);
+  }}
+  .cp-cat-meter {{
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(128, 128, 128, 0.16);
+    overflow: hidden;
+  }}
+  .cp-cat-fill {{
+    height: 100%;
+    border-radius: 999px;
+    animation: cpGrowX 0.7s var(--kf-ease) both;
+  }}
+
+  .cp-section-head {{
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    margin: 1.2rem 0 0.8rem 0;
+    padding-bottom: 0.45rem;
+    border-bottom: 1px solid {t["border"]};
+  }}
+  .cp-section-title {{
+    font-family: var(--kf-display);
+    font-size: 1.2rem;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: var(--cp-ink);
+  }}
+  .cp-section-meta {{
+    font-family: var(--kf-mono);
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--cp-muted);
+  }}
+
+  /* Page Triage Cards */
+  .cp-page-grid {{
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1rem;
+    margin-bottom: 1.3rem;
+  }}
+  @media (max-width: 960px) {{ .cp-page-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+  @media (max-width: 600px) {{ .cp-page-grid {{ grid-template-columns: 1fr; }} }}
+  .cp-page-card {{
+    background: var(--cp-card);
+    border: 1.5px solid {pill_border};
+    border-radius: 18px;
+    padding: 0.95rem 1.1rem;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 0.55rem;
+    box-shadow: var(--cp-shadow);
+    transition: transform 0.35s var(--kf-spring), box-shadow 0.35s var(--kf-spring);
+  }}
+  .cp-page-card:hover {{
+    transform: translate(-2px, -3px);
+    box-shadow: var(--cp-shadow-hover);
+  }}
+
+  /* Clause Cards Grid */
+  .cp-cards-grid {{
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.15rem;
+    margin-top: 0.5rem;
+    align-items: stretch;
+  }}
+  @media (max-width: 960px) {{
+    .cp-cards-grid {{ grid-template-columns: 1fr; }}
+  }}
+  .cp-card {{
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    background: var(--cp-card);
+    border: 1.5px solid {pill_border};
+    border-radius: 20px;
+    padding: 1.2rem 1.3rem;
+    box-shadow: var(--cp-shadow);
+    transition: transform 0.38s var(--kf-spring), box-shadow 0.38s var(--kf-spring);
+    animation: kfEnter 0.55s var(--kf-ease) both;
+  }}
+  @supports (animation-timeline: view()) {{
+    .cp-page-card, .cp-card {{
+      animation: kfScrollReveal linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 24%;
+    }}
+  }}
+  .cp-card:hover {{
+    transform: translate(-3px, -4px) rotate(-0.35deg);
+    box-shadow: var(--cp-shadow-hover);
+  }}
+
+  .cp-card-head {{
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }}
+  .cp-card-title {{
+    font-family: var(--kf-display);
+    font-size: 1rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.3;
+    color: var(--cp-ink);
+  }}
+  .cp-card-id {{
+    display: inline-block;
+    font-family: var(--kf-mono);
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--cp-ink);
+    background: {t["quote_bg"]};
+    border: 1px solid {pill_border};
+    border-radius: 999px;
+    padding: 0.1rem 0.52rem;
+    margin-right: 0.45rem;
+  }}
+
+  .cp-pill {{
+    flex-shrink: 0;
+    font-family: var(--kf-mono);
+    font-size: 0.66rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    padding: 0.24rem 0.65rem;
+    border-radius: 999px;
+    border: 1.25px solid {pill_border};
+    text-transform: uppercase;
+  }}
+  .cp-pill-high {{ background: #ffe4dd; color: #b4230e; }}
+  .cp-pill-medium {{ background: #fff3c4; color: #8a5b00; }}
+  .cp-pill-low {{ background: #fff7d6; color: #7d5b00; }}
+  .cp-pill-abstain {{ background: #dff2ff; color: #055c96; }}
+  .cp-pill-safe {{ background: #d9fae8; color: #0d6e43; }}
+
+  .cp-score-bar {{
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(128, 128, 128, 0.18);
+    overflow: hidden;
+  }}
+  .cp-score-fill {{
+    height: 100%;
+    border-radius: 999px;
+    animation: cpGrowX 0.7s var(--kf-ease) both;
+  }}
+
+  .cp-meta {{
+    font-family: var(--kf-mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.04em;
+    color: var(--cp-muted);
+  }}
+  .cp-quote {{
+    font-family: var(--kf-mono);
+    font-size: 0.77rem;
+    line-height: 1.5;
+    color: var(--cp-ink-2);
+    padding: 0.65rem 0.85rem;
+    border-radius: 12px;
+    background: {t["quote_bg"]};
+    border: 1px solid {t["border"]};
+    max-height: 8.5rem;
+    overflow-y: auto;
+  }}
+  .cp-plain {{
+    font-size: 0.88rem;
+    line-height: 1.5;
+    color: var(--cp-ink-2);
+  }}
+  .cp-cit {{
+    display: inline-block;
+    font-family: var(--kf-mono);
+    font-size: 0.67rem;
+    color: var(--cp-ink);
+    padding: 0.18rem 0.55rem;
+    margin: 0.15rem 0.3rem 0 0;
+    border-radius: 999px;
+    border: 1px solid {pill_border};
+    background: var(--cp-panel);
+  }}
+  .cp-redline {{
+    margin-top: auto;
+    padding: 0.65rem 0.85rem;
+    border-radius: 12px;
+    border: 1.25px solid #0d6e43;
+    background: rgba(27, 196, 125, 0.12);
+    font-size: 0.84rem;
+    line-height: 1.46;
+    color: var(--cp-ink);
+  }}
+  .cp-disclaimer {{
+    margin-top: 1.75rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid {t["border"]};
+    font-size: 0.72rem;
+    line-height: 1.5;
+    color: var(--cp-muted);
+  }}
+  .cp-statute-card, .cp-empty-card {{
+    background: var(--cp-card);
+    border: 1.5px solid {pill_border};
+    border-radius: 18px;
+    padding: 1.05rem 1.2rem;
+    box-shadow: var(--cp-shadow);
+    margin-bottom: 0.85rem;
+    transition: transform 0.3s var(--kf-spring), box-shadow 0.3s var(--kf-spring);
+  }}
+  .cp-statute-card:hover, .cp-empty-card:hover {{
+    transform: translate(-2px, -3px);
+    box-shadow: var(--cp-shadow-hover);
+  }}
+  .cp-empty-grid {{
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1rem;
+    margin-top: 1.15rem;
+  }}
+  @media (max-width: 900px) {{
+    .cp-empty-grid {{ grid-template-columns: 1fr; }}
+  }}
+  .cp-pdf-frame {{
+    background: var(--cp-card);
+    border: 1.5px solid {pill_border};
+    border-radius: 18px;
+    padding: 0.75rem;
+    box-shadow: var(--cp-shadow);
+  }}
+
+  @media (prefers-reduced-motion: reduce) {{
+    html, body, .stApp {{ scroll-behavior: auto; }}
+    .cp-hero, .cp-bento-shell, .cp-page-card, .cp-card, .cp-kicker-dot, .cp-bar-track, .cp-spark-bar {{
+      animation: none !important;
+      transition: none !important;
+      transform: none !important;
+    }}
+  }}
+</style>
+"""
 
 
 @st.cache_resource
-def load_auditor(backend_mode: str, adapter_path: str | None) -> AgreementAuditor:
-    if backend_mode == "Qwen2.5-3B LoRA Adapter (Colab)" and adapter_path:
-        return AgreementAuditor(analyzer=HFLoraAnalyzer(adapter_path))
+def load_auditor(
+    backend_mode: str,
+    adapter_path: str | None,
+    fast_hybrid: bool = True,
+    ollama_model: str = "civicpulse-qwen",
+) -> AgreementAuditor:
+    if backend_mode == "CivicPulse-Qwen (Ollama Quantized)":
+        return AgreementAuditor(analyzer=OllamaAnalyzer(model_name=ollama_model, fast_hybrid=fast_hybrid))
+    if backend_mode == "Qwen2.5-3B LoRA Adapter (Colab / Kaggle)" and adapter_path:
+        return AgreementAuditor(analyzer=HFLoraAnalyzer(adapter_path, fast_hybrid=fast_hybrid))
     if backend_mode == "Fine-Tuned InLegalBERT (Local CPU)" and DEFAULT_CPU_MODEL_DIR.exists():
         return AgreementAuditor(analyzer=InLegalBERTAnalyzer(DEFAULT_CPU_MODEL_DIR))
     return AgreementAuditor()
 
 
-def _render_report(report: AuditReport) -> None:
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Overall Risk", report.overall_risk.value)
-    c2.metric("Domain", report.agreement_domain.title())
-    c3.metric("Detected State", (report.detected_state or "Central / Unspecified").title())
-    c4.metric(
-        "Citation Validity / Grounding",
-        f"{report.citation_validity_rate:.0%} / {report.quote_grounding_rate:.0%}",
+@st.cache_data(show_spinner=False)
+def _cached_annotated_pdf(
+    pdf_bytes: bytes,
+    findings_json: str,
+) -> tuple[bytes, list[bytes], dict[int, int]]:
+    from pydantic import TypeAdapter
+
+    findings = TypeAdapter(list[ClauseFinding]).validate_json(findings_json)
+    annotated_bytes, hits = annotate_pdf_risks(pdf_bytes, findings)
+    page_pngs = render_pdf_pages_png(annotated_bytes, dpi=145)
+    return annotated_bytes, page_pngs, hits
+
+
+def _format_html_multiline(text: str) -> str:
+    """Escape text for HTML and convert newlines to <br> so CommonMark never splits HTML cards."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return html.escape(normalized).replace("\n", "<br>")
+
+
+def _risk_color(level: RiskLevel) -> str:
+    return {
+        RiskLevel.HIGH: "#ef5533",
+        RiskLevel.MEDIUM: "#ffc700",
+        RiskLevel.LOW: "#ffc700",
+        RiskLevel.ABSTAIN: "#18a0fb",
+        RiskLevel.SAFE: "#1bc47d",
+    }[level]
+
+
+def _categorize_finding(finding: ClauseFinding) -> str:
+    if finding.risk_level == RiskLevel.SAFE:
+        return "Routine & Safe"
+    if finding.risk_level == RiskLevel.ABSTAIN:
+        return "Unverified / State Law"
+    blob = f"{finding.issue_summary} {finding.clause_quote}".lower()
+    if any(k in blob for k in ("fee", "rent", "deposit", "payment", "wage", "salary", "holdover", "penalty", "bond")):
+        return "Financial & Fee Traps"
+    if any(k in blob for k in ("indemnif", "negligence", "misconduct", "repair", "structural", "waive")):
+        return "Liability & Repairs"
+    if any(k in blob for k in ("evict", "utility", "lock", "entry", "privacy", "terminat")):
+        return "Eviction, Entry & Exit"
+    if any(k in blob for k in ("arbitrat", "court", "renew", "non-compete", "ip", "data", "register")):
+        return "Lock-In, Disputes & IP"
+    return "Contractual Risk"
+
+
+def _build_finding_card_html(finding: ClauseFinding) -> str:
+    """Build single-line CommonMark-safe HTML for one audited ClauseFinding card."""
+    lvl = finding.risk_level.value.lower()
+    pill_label = {
+        RiskLevel.HIGH: "HIGH RISK",
+        RiskLevel.MEDIUM: "MEDIUM RISK",
+        RiskLevel.LOW: "LOW RISK",
+        RiskLevel.ABSTAIN: "ABSTAIN",
+        RiskLevel.SAFE: "SAFE",
+    }[finding.risk_level]
+
+    parts: list[str] = [
+        f'<div class="cp-card cp-card-{lvl}">',
+        '<div class="cp-card-head">',
+        f'<div class="cp-card-title"><span class="cp-card-id">{html.escape(finding.clause_id)}</span>{html.escape(finding.issue_summary)}</div>',
+        f'<span class="cp-pill cp-pill-{lvl}">{pill_label}</span>',
+        "</div>",
+    ]
+
+    bar_pct = int(max(4, min(100, round(finding.risk_score * 100))))
+    bar_color = _risk_color(finding.risk_level)
+    parts.append(
+        f'<div class="cp-score-bar"><div class="cp-score-fill" style="width:{bar_pct}%;background:{bar_color};"></div></div>'
     )
 
-    for note in report.ingestion_notes:
-        st.info(f"Ingestion: {note}")
+    page_tag = f"Page {finding.page_number} · " if finding.page_number else ""
+    parts.append(
+        f'<div class="cp-meta">{html.escape(page_tag)}Score {finding.risk_score:.2f} · {html.escape(finding.risk_source.title())}</div>'
+    )
+    parts.append(f'<div class="cp-quote">{_format_html_multiline(finding.clause_quote)}</div>')
+    parts.append(f'<div class="cp-plain">{_format_html_multiline(finding.plain_english)}</div>')
+
+    if finding.citations:
+        chips = "".join(
+            f'<span class="cp-cit">{html.escape(cit.act)} | Sec. {html.escape(cit.section)} '
+            f'[{"VERIFIED" if cit.verified else "REJECTED"}]</span>'
+            for cit in finding.citations
+        )
+        parts.append(f"<div>{chips}</div>")
+
+    if finding.abstention_reason:
+        parts.append(
+            f'<div class="cp-plain"><strong>Abstention:</strong> {_format_html_multiline(finding.abstention_reason)}</div>'
+        )
+
+    if finding.suggested_redline:
+        parts.append(
+            f'<div class="cp-redline"><strong>Counter-Proposal:</strong> '
+            f"{_format_html_multiline(finding.suggested_redline)}</div>"
+        )
+
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def _format_markdown_brief(report: AuditReport) -> str:
+    lines = [
+        f"# CivicPulse Legal Audit Brief ({report.overall_risk.value})",
+        "",
+        f"- **Domain**: {report.agreement_domain.title()}",
+        f"- **Jurisdiction**: {report.active_jurisdiction or report.detected_state or 'Central'}",
+        f"- **Citation Validity**: {report.citation_validity_rate:.0%}",
+        f"- **Quote Grounding**: {report.quote_grounding_rate:.0%}",
+        "",
+        "## Flagged Findings",
+        "",
+    ]
+    flagged = [f for f in report.findings if f.risk_level != RiskLevel.SAFE]
+    for f in flagged:
+        lines.append(f"### {f.clause_id} [{f.risk_level.value} · {f.risk_score:.2f}] — {f.issue_summary}")
+        lines.append(f"> {f.clause_quote}")
+        lines.append(f"- **Analysis**: {f.plain_english}")
+        if f.suggested_redline:
+            lines.append(f"- **Redline**: {f.suggested_redline}")
+        lines.append("")
+    if not flagged:
+        lines.append("No high-risk or abstention flags detected.")
+    return "\n".join(lines)
+
+
+def _build_executive_bento_html(report: AuditReport) -> str:
+    total = max(1, len(report.findings))
+    counts = {lvl: sum(1 for f in report.findings if f.risk_level == lvl) for lvl in RiskLevel}
+    peak_score = max((f.risk_score for f in report.findings), default=0.0)
+    jur_label = report.active_jurisdiction or (report.detected_state or "Central / Unspecified").title()
+    verdict_color = _risk_color(report.overall_risk)
+
+    segments = []
+    for lvl in (RiskLevel.HIGH, RiskLevel.MEDIUM, RiskLevel.LOW, RiskLevel.ABSTAIN, RiskLevel.SAFE):
+        cnt = counts[lvl]
+        if cnt:
+            pct = (cnt / total) * 100
+            segments.append(
+                f'<div style="width:{pct:.2f}%;background:{_risk_color(lvl)};" title="{lvl.value}: {cnt}"></div>'
+            )
+
+    if report.page_summaries:
+        spark_cols = []
+        for ps in report.page_summaries:
+            h_pct = max(10, int(round(ps.max_risk_score * 100)))
+            color = _risk_color(ps.overall_risk)
+            spark_cols.append(
+                f'<div class="cp-spark-col">'
+                f'<span class="cp-spark-lbl">{ps.max_risk_score:.2f}</span>'
+                f'<div class="cp-spark-bar" style="height:{h_pct}%;background:{color};"></div>'
+                f'<span class="cp-spark-lbl">P{ps.page_number}</span>'
+                f"</div>"
+            )
+        right_viz = (
+            '<div style="font-family:var(--kf-mono);font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--cp-bento-soft);margin-top:0.75rem;">'
+            "Page Risk Profile"
+            "</div>"
+            f'<div class="cp-spark-grid">{"".join(spark_cols)}</div>'
+        )
+    else:
+        right_viz = ""
+
+    return "".join([
+        '<div class="cp-bento-shell">',
+        '<div class="cp-bento-dark">',
+        '<div style="position:relative;z-index:1;">',
+        '<div style="font-family:var(--kf-mono);font-size:0.7rem;letter-spacing:0.08em;text-transform:uppercase;color:var(--cp-bento-soft);">Executive Verdict</div>',
+        f'<div class="cp-verdict-num" style="color:{verdict_color};">{html.escape(report.overall_risk.value)} · {int(round(peak_score * 100))}%</div>',
+        '<div class="cp-bento-chips">',
+        f'<span class="cp-bento-chip">{html.escape(report.agreement_domain.title())}</span>',
+        f'<span class="cp-bento-chip">{html.escape(jur_label)}</span>',
+        f'<span class="cp-bento-chip">{len(report.findings)} Clauses</span>',
+        f'<span class="cp-bento-chip">{report.citation_validity_rate:.0%} Citations</span>',
+        "</div>",
+        "</div>",
+        '<div style="position:relative;z-index:1;">',
+        '<div style="display:flex;justify-content:space-between;font-family:var(--kf-mono);font-size:0.68rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--cp-bento-soft);">'
+        f'<span>Distribution</span><span>{counts[RiskLevel.HIGH]} High · {counts[RiskLevel.ABSTAIN]} Abstain · {counts[RiskLevel.SAFE]} Safe</span>'
+        "</div>",
+        f'<div class="cp-bar-track">{"".join(segments)}</div>',
+        right_viz,
+        "</div>",
+        "</div>",
+        "</div>",
+    ])
+
+
+def _build_insights_row_html(report: AuditReport) -> str:
+    flagged = sorted(
+        [f for f in report.findings if f.risk_level in (RiskLevel.HIGH, RiskLevel.MEDIUM, RiskLevel.ABSTAIN)],
+        key=lambda f: f.risk_score,
+        reverse=True,
+    )
+    if flagged:
+        prio_cards = []
+        for f in flagged[:3]:
+            action = f.suggested_redline or f.abstention_reason or f.plain_english
+            prio_cards.append(
+                f'<div class="cp-prio-item">'
+                f'<div class="cp-card-head">'
+                f'<span class="cp-card-title" style="font-size:0.9rem;"><span class="cp-card-id">{html.escape(f.clause_id)}</span>{html.escape(f.issue_summary)}</span>'
+                f'<span class="cp-pill cp-pill-{f.risk_level.value.lower()}">{f.risk_score:.2f}</span>'
+                f"</div>"
+                f'<div class="cp-plain" style="font-size:0.8rem;">{html.escape(action)}</div>'
+                f"</div>"
+            )
+        prio_body = "".join(prio_cards)
+    else:
+        prio_body = '<div class="cp-prio-item"><div class="cp-plain">No high-risk clauses require renegotiation.</div></div>'
+
+    cat_counts: dict[str, int] = {}
+    for f in report.findings:
+        cat = _categorize_finding(f)
+        cat_counts[cat] = cat_counts.get(cat, 0) + 1
+    total = max(1, len(report.findings))
+    cat_palette = {
+        "Financial & Fee Traps": "#ef5533",
+        "Liability & Repairs": "#ff7a5c",
+        "Eviction, Entry & Exit": "#d946ef",
+        "Lock-In, Disputes & IP": "#ffc700",
+        "Unverified / State Law": "#18a0fb",
+        "Contractual Risk": "#6465ed",
+        "Routine & Safe": "#1bc47d",
+    }
+    cat_rows = []
+    for cat, cnt in sorted(cat_counts.items(), key=lambda kv: kv[1], reverse=True):
+        pct = int(round((cnt / total) * 100))
+        color = cat_palette.get(cat, "#111111")
+        cat_rows.append(
+            f'<div class="cp-cat-row">'
+            f'<div class="cp-cat-head"><span>{html.escape(cat)}</span><span class="cp-meta">{cnt} ({pct}%)</span></div>'
+            f'<div class="cp-cat-meter"><div class="cp-cat-fill" style="width:{max(6, pct)}%;background:{color};"></div></div>'
+            f"</div>"
+        )
+
+    return "".join([
+        '<div class="cp-insights-grid">',
+        '<div class="cp-panel">',
+        '<div style="display:flex;justify-content:space-between;align-items:center;">'
+        '<span class="cp-section-title" style="font-size:1.05rem;">Top Negotiation Priorities</span>'
+        '<span class="cp-section-meta">Ranked Impact</span>'
+        "</div>",
+        prio_body,
+        "</div>",
+        '<div class="cp-panel">',
+        '<div style="display:flex;justify-content:space-between;align-items:center;">'
+        '<span class="cp-section-title" style="font-size:1.05rem;">Risk Taxonomy</span>'
+        f'<span class="cp-section-meta">{len(report.findings)} Total</span>'
+        "</div>",
+        "".join(cat_rows),
+        "</div>",
+        "</div>",
+    ])
+
+
+def _render_highlighted_pdf_tab(report: AuditReport, pdf_bytes: bytes) -> None:
+    from pydantic import TypeAdapter
+
+    findings_json = TypeAdapter(list[ClauseFinding]).dump_json(report.findings).decode("utf-8")
+    annotated_bytes, page_pngs, hits_map = _cached_annotated_pdf(pdf_bytes, findings_json)
+
+    c_info, c_filter, c_dl = st.columns([2, 2, 1.4], vertical_alignment="center")
+    with c_info:
+        total_marks = sum(hits_map.values())
+        st.markdown(
+            f'<div class="cp-meta">Red Highlights: {total_marks} regions across {len(page_pngs)} pages</div>',
+            unsafe_allow_html=True,
+        )
+    with c_filter:
+        view_mode = st.radio(
+            "Pages",
+            ["Flagged Pages Only", "All Pages"],
+            horizontal=True,
+            label_visibility="collapsed",
+        )
+    with c_dl:
+        st.download_button(
+            "Download Highlighted PDF",
+            data=annotated_bytes,
+            file_name="civicpulse_highlighted.pdf",
+            mime="application/pdf",
+            use_container_width=True,
+        )
+
+    flagged_by_page: dict[int, list[ClauseFinding]] = {}
+    for f in report.findings:
+        if f.risk_level in (RiskLevel.HIGH, RiskLevel.MEDIUM, RiskLevel.LOW, RiskLevel.ABSTAIN):
+            pno = f.page_number or 1
+            flagged_by_page.setdefault(pno, []).append(f)
+
+    pages_to_show = [
+        idx + 1
+        for idx in range(len(page_pngs))
+        if view_mode == "All Pages" or (idx + 1) in flagged_by_page
+    ]
+    if not pages_to_show:
+        pages_to_show = list(range(1, len(page_pngs) + 1))
+
+    for pno in pages_to_show:
+        p_flags = sorted(flagged_by_page.get(pno, []), key=lambda x: x.risk_score, reverse=True)
+        st.markdown(
+            f'<div class="cp-section-head"><span class="cp-section-title">Page {pno}</span>'
+            f'<span class="cp-section-meta">{len(p_flags)} Flagged · {hits_map.get(pno, 0)} Highlights</span></div>',
+            unsafe_allow_html=True,
+        )
+        col_pdf, col_notes = st.columns([7, 5], gap="large")
+        with col_pdf:
+            st.markdown('<div class="cp-pdf-frame">', unsafe_allow_html=True)
+            st.image(page_pngs[pno - 1], use_container_width=True)
+            st.markdown("</div>", unsafe_allow_html=True)
+        with col_notes:
+            if p_flags:
+                cards = "".join(_build_finding_card_html(f) for f in p_flags)
+                st.markdown(f'<div style="display:flex;flex-direction:column;gap:0.9rem;">{cards}</div>', unsafe_allow_html=True)
+            else:
+                st.markdown(
+                    '<div class="cp-panel"><div class="cp-card-title">Clean Page</div>'
+                    '<div class="cp-plain">No high-risk clauses flagged on this page.</div></div>',
+                    unsafe_allow_html=True,
+                )
+
+
+def _render_report(report: AuditReport) -> None:
+    st.markdown(_build_executive_bento_html(report), unsafe_allow_html=True)
+
+    if not report.is_relevant_agreement:
+        st.warning(report.relevance_reason or "Not recognized as a contractual agreement.")
+        return
+
     for warn in report.jurisdiction_warnings:
-        st.warning(f"Jurisdiction Notice: {warn}")
+        st.warning(warn)
 
-    st.subheader(f"Clause-by-Clause Audit ({len(report.findings)} clauses)")
-    for finding in report.findings:
-        badge = {
-            RiskLevel.HIGH: "🔴 HIGH RISK",
-            RiskLevel.MEDIUM: "🟠 MEDIUM RISK",
-            RiskLevel.LOW: "🟡 LOW RISK",
-            RiskLevel.ABSTAIN: "⚪ ABSTAIN (Unverified / State Rule)",
-            RiskLevel.SAFE: "🟢 SAFE",
-        }[finding.risk_level]
+    flagged_findings = sorted(
+        [f for f in report.findings if f.risk_level in (RiskLevel.HIGH, RiskLevel.MEDIUM, RiskLevel.ABSTAIN)],
+        key=lambda f: f.risk_score,
+        reverse=True,
+    )
 
-        with st.expander(f"{badge} | {finding.clause_id} — {finding.issue_summary}", expanded=(finding.risk_level != RiskLevel.SAFE)):
-            st.markdown(f"**Quoted Clause:**\n> {finding.clause_quote}")
-            st.markdown(f"**Plain English:** {finding.plain_english}")
-            if finding.citations:
-                st.markdown("**Statutory Citations:**")
-                for cit in finding.citations:
-                    status = "Verified" if cit.verified else f"Rejected ({cit.verification_note})"
-                    st.markdown(f"- `{cit.act}` — **Section {cit.section}** (*{status}*)")
-            if finding.abstention_reason:
-                st.warning(f"Abstention Reason: {finding.abstention_reason}")
-            if finding.suggested_redline:
-                st.success(f"Suggested Fair Redline: {finding.suggested_redline}")
+    pdf_bytes: bytes | None = st.session_state.get("uploaded_pdf_bytes")
+    has_pdf = bool(pdf_bytes)
 
-    st.caption(report.disclaimer)
+    tab_labels = [f"Priority Traps ({len(flagged_findings)})"]
+    if has_pdf:
+        tab_labels.append("Highlighted PDF")
+    tab_labels.extend([
+        f"Taxonomy & Pages ({len(report.page_summaries)})" if report.page_summaries else "Risk Taxonomy",
+        f"All Clauses ({len(report.findings)})",
+    ])
+    tabs = st.tabs(tab_labels)
+    tab_idx = 0
+
+    with tabs[tab_idx]:
+        if flagged_findings:
+            cards_html = "".join(_build_finding_card_html(finding) for finding in flagged_findings)
+            st.markdown(f'<div class="cp-cards-grid">{cards_html}</div>', unsafe_allow_html=True)
+        else:
+            st.markdown(
+                '<div class="cp-panel"><div class="cp-card-title">No High-Risk Traps Detected</div>'
+                '<div class="cp-plain">All audited clauses passed rule, statutory, and boilerplate checks.</div></div>',
+                unsafe_allow_html=True,
+            )
+    tab_idx += 1
+
+    if has_pdf and pdf_bytes is not None:
+        with tabs[tab_idx]:
+            _render_highlighted_pdf_tab(report, pdf_bytes)
+        tab_idx += 1
+
+    with tabs[tab_idx]:
+        st.markdown(_build_insights_row_html(report), unsafe_allow_html=True)
+        if report.page_summaries:
+            page_cards = []
+            for ps in report.page_summaries:
+                lvl = ps.overall_risk.value.lower()
+                triggers = ", ".join(ps.top_trigger_clause_ids) or "None"
+                page_cards.append(
+                    f'<div class="cp-page-card">'
+                    f'<div class="cp-card-head">'
+                    f'<span class="cp-card-title">Page {ps.page_number}</span>'
+                    f'<span class="cp-pill cp-pill-{lvl}">{html.escape(ps.overall_risk.value)}</span>'
+                    f"</div>"
+                    f'<div class="cp-meta">Peak {ps.max_risk_score:.2f} · Triggers: {html.escape(triggers)}</div>'
+                    f"</div>"
+                )
+            st.markdown(
+                f'<div class="cp-section-head"><span class="cp-section-title">Page Breakdown</span>'
+                f'<span class="cp-section-meta">{len(report.page_summaries)} Pages</span></div>'
+                f'<div class="cp-page-grid">{"".join(page_cards)}</div>',
+                unsafe_allow_html=True,
+            )
+    tab_idx += 1
+
+    with tabs[tab_idx]:
+        col_title, col_filter = st.columns([2, 3], vertical_alignment="bottom")
+        with col_filter:
+            risk_filter = st.multiselect(
+                "Filter Risk",
+                ["HIGH", "MEDIUM", "LOW", "ABSTAIN", "SAFE"],
+                default=["HIGH", "MEDIUM", "LOW", "ABSTAIN", "SAFE"],
+                label_visibility="collapsed",
+            )
+        visible_findings = [
+            finding for finding in report.findings if finding.risk_level.value in risk_filter
+        ]
+        count_label = (
+            f"{len(visible_findings)} Clauses"
+            if len(visible_findings) == len(report.findings)
+            else f"{len(visible_findings)} of {len(report.findings)} Clauses"
+        )
+        with col_title:
+            st.markdown(
+                f'<div class="cp-section-head" style="margin:0;border:none;padding:0;">'
+                f'<span class="cp-section-title">Full Clause Audit</span>'
+                f'<span class="cp-section-meta">{count_label}</span>'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        if visible_findings:
+            ordered = sorted(
+                visible_findings,
+                key=lambda f: (0 if f.risk_level in (RiskLevel.HIGH, RiskLevel.MEDIUM, RiskLevel.ABSTAIN) else 1),
+            )
+            all_html = "".join(_build_finding_card_html(finding) for finding in ordered)
+            st.markdown(f'<div class="cp-cards-grid">{all_html}</div>', unsafe_allow_html=True)
+
+    dl1, dl2, _ = st.columns([1, 1, 3])
+    with dl1:
+        st.download_button(
+            "Export Brief (.md)",
+            data=_format_markdown_brief(report),
+            file_name="civicpulse_audit_brief.md",
+            mime="text/markdown",
+            use_container_width=True,
+        )
+    with dl2:
+        st.download_button(
+            "Export JSON",
+            data=report.model_dump_json(indent=2),
+            file_name="civicpulse_audit_report.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+
+    st.markdown(f'<div class="cp-disclaimer">{html.escape(report.disclaimer)}</div>', unsafe_allow_html=True)
 
 
 def main() -> None:
-    st.title("⚖️ CivicPulse — Indian Agreement & Contract Auditor")
-    st.caption(
-        "Audit Indian Rental & Employment agreements from PDF (including scanned OCR), Word (.docx/.odt/.rtf), "
-        "Images (.png/.jpg), HTML, JSON, or raw text—with deterministic citation verification."
-    )
+    if "dark_mode" not in st.session_state:
+        st.session_state["dark_mode"] = False
+    selected_theme = "Dark" if st.session_state["dark_mode"] else "Light"
 
     with st.sidebar:
-        st.header("Settings")
         cpu_trained = DEFAULT_CPU_MODEL_DIR.exists()
-        backend_choices = (
+        ollama_ready = is_ollama_available(model_name="civicpulse-qwen")
+        default_lora = Path(PROJECT_ROOT) / "qwen25-3b-indian-legal-dpo"
+        backend_choices: list[str] = []
+        if cpu_trained:
+            backend_choices.append("Fine-Tuned InLegalBERT (Local CPU)")
+        if ollama_ready:
+            backend_choices.append("CivicPulse-Qwen (Ollama Quantized)")
+        backend_choices.extend(
             [
-                "Fine-Tuned InLegalBERT (Local CPU)",
+                "Qwen2.5-3B LoRA Adapter (Colab / Kaggle)",
                 "RuleAssistedAnalyzer (Baseline)",
-                "Qwen2.5-3B LoRA Adapter (Colab)",
-            ]
-            if cpu_trained
-            else [
-                "RuleAssistedAnalyzer (Baseline)",
-                "Qwen2.5-3B LoRA Adapter (Colab)",
             ]
         )
+
+        st.markdown(
+            """
+            <div class="cp-sb-brand">
+              <div class="cp-sb-top">
+                <div class="cp-sb-name">Civic<em>Pulse</em></div>
+                <span class="cp-sb-live"><span class="cp-kicker-dot" style="width:6px;height:6px;"></span>Live</span>
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
         backend_mode = st.selectbox("Model Backend", backend_choices)
-        domain_opt = st.selectbox("Domain", ["auto", "rental", "employment"])
-        state_opt = st.text_input("State override (optional)", placeholder="e.g. uttar pradesh, karnataka")
+        c_dom, c_st = st.columns(2)
+        with c_dom:
+            domain_opt = st.selectbox("Domain", ["auto", "rental", "employment"])
+        with c_st:
+            state_opt = st.text_input("State", placeholder="Auto / MH / UP")
         adapter_path = ""
-        if backend_mode == "Qwen2.5-3B LoRA Adapter (Colab)":
+        ollama_model = "civicpulse-qwen"
+        fast_hybrid = True
+        if backend_mode == "CivicPulse-Qwen (Ollama Quantized)":
+            ollama_model = st.text_input("Ollama Tag", value="civicpulse-qwen")
+            fast_hybrid = st.checkbox("Fast Hybrid Cascade", value=True)
+        elif backend_mode == "Qwen2.5-3B LoRA Adapter (Colab / Kaggle)":
             adapter_path = st.text_input(
                 "LoRA Adapter Path",
-                placeholder="e.g. ./qwen25-3b-indian-legal-dpo",
+                value="./qwen25-3b-indian-legal-dpo" if default_lora.exists() else "",
+                placeholder="./qwen25-3b-indian-legal-dpo",
             )
-        auditor = load_auditor(backend_mode, adapter_path.strip() or None)
-        st.divider()
-        st.write(f"Indexed Indian Statutory Sections: **{len(auditor.statutes)}**")
-        st.write(f"Active Backend: `{type(auditor.analyzer).__name__}`")
+            fast_hybrid = st.checkbox("Fast Hybrid Cascade", value=True)
+        auditor = load_auditor(
+            backend_mode,
+            adapter_path.strip() or None,
+            fast_hybrid=fast_hybrid,
+            ollama_model=ollama_model.strip() or "civicpulse-qwen",
+        )
+        engine_short = type(auditor.analyzer).__name__.replace("Analyzer", "")
+        st.markdown(
+            f'<div class="cp-sb-stats">'
+            f'<div class="cp-sb-tile"><div class="cp-sb-tile-val">{len(auditor.statutes)}</div><div class="cp-sb-tile-lbl">Statutes</div></div>'
+            f'<div class="cp-sb-tile"><div class="cp-sb-tile-val">{html.escape(engine_short)}</div><div class="cp-sb-tile-lbl">Engine</div></div>'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+        if st.session_state.get("last_report") is not None:
+            st.write("")
+            if st.button("New Audit", use_container_width=True):
+                st.session_state["last_report"] = None
+                st.session_state["uploaded_pdf_bytes"] = None
+                st.rerun()
 
-    tab_audit, tab_statutes = st.tabs(["Audit Agreement", "Search Indian Statutes (RAG)"])
+    col_hero, col_mode = st.columns([6, 1.1], vertical_alignment="top")
+    with col_mode:
+        is_dark = st.toggle("Dark", key="dark_mode")
+    selected_theme = "Dark" if is_dark else "Light"
 
-    with tab_audit:
-        input_mode = st.radio(
-            "Input Method",
-            ["Upload File (PDF / Word / Image / Text)", "Paste Raw Text", "Load Sample Agreement"],
-            horizontal=True,
+    st.markdown(_build_theme_css(selected_theme), unsafe_allow_html=True)
+
+    with col_hero:
+        st.markdown(
+            """
+            <div class="cp-hero" style="margin-bottom:0.85rem;">
+              <div>
+                <div class="cp-brand-head"><span class="cp-kicker-dot"></span><span>Civic<em>Pulse</em></span></div>
+                <h1 class="cp-title">Agreement <em>Auditor</em></h1>
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
 
+    tab_audit, tab_statutes = st.tabs(["Audit Workspace", "Statute Corpus"])
+
+    with tab_audit:
+        has_report = st.session_state.get("last_report") is not None
         domain_val = None if domain_opt == "auto" else domain_opt
         state_val = state_opt.strip().lower() or None
 
-        if input_mode == "Upload File (PDF / Word / Image / Text)":
-            exts = sorted(e.lstrip(".") for e in SUPPORTED_EXTENSIONS)
-            uploaded = st.file_uploader("Upload Agreement", type=exts)
-            if uploaded is not None and st.button("Audit Uploaded Document", type="primary"):
-                with st.spinner("Extracting text (running OCR if scanned) and auditing clauses..."):
-                    report = auditor.audit_bytes(
-                        data=uploaded.getvalue(),
-                        filename=uploaded.name,
-                        domain_override=domain_val,
-                        state_override=state_val,
-                    )
-                _render_report(report)
-
-        elif input_mode == "Paste Raw Text":
-            pasted = st.text_area("Paste agreement clauses here", height=240)
-            if st.button("Audit Pasted Text", type="primary") and pasted.strip():
-                report = auditor.audit_text(
-                    pasted, domain_override=domain_val, state_override=state_val
-                )
-                _render_report(report)
-
-        else:
-            sample_choice = st.selectbox(
-                "Choose Sample",
-                ["sample_rental_agreement.txt", "sample_employment_agreement.txt"],
+        input_host = (
+            st.expander("Change Agreement / Run Another Audit", expanded=False)
+            if has_report
+            else st.container()
+        )
+        with input_host:
+            input_mode = st.radio(
+                "Input",
+                ["Upload File", "Paste Text", "Sample"],
+                horizontal=True,
+                label_visibility="collapsed",
             )
-            sample_path = Path(PROJECT_ROOT) / "examples" / sample_choice
-            sample_text = sample_path.read_text(encoding="utf-8")
-            st.code(sample_text, language="text")
-            if st.button("Audit Sample Agreement", type="primary"):
-                report = auditor.audit_file(
-                    sample_path, domain_override=domain_val, state_override=state_val
-                )
-                _render_report(report)
+
+            if input_mode == "Upload File":
+                exts = sorted(e.lstrip(".") for e in SUPPORTED_EXTENSIONS)
+                c_up, c_btn = st.columns([4, 1], vertical_alignment="center")
+                with c_up:
+                    uploaded = st.file_uploader("Upload Agreement", type=exts, label_visibility="collapsed")
+                with c_btn:
+                    run_upload = st.button("Audit File", type="primary", disabled=(uploaded is None), use_container_width=True)
+                if run_upload and uploaded is not None:
+                    raw_bytes = uploaded.getvalue()
+                    with st.spinner("Auditing clauses..."):
+                        st.session_state["last_report"] = auditor.audit_bytes(
+                            data=raw_bytes,
+                            filename=uploaded.name,
+                            domain_override=domain_val,
+                            state_override=state_val,
+                        )
+                        st.session_state["uploaded_pdf_bytes"] = (
+                            raw_bytes if uploaded.name.lower().endswith(".pdf") else None
+                        )
+                        st.rerun()
+
+            elif input_mode == "Paste Text":
+                pasted = st.text_area("Clauses", height=180, placeholder="Paste agreement text or numbered clauses...", label_visibility="collapsed")
+                if st.button("Audit Clauses", type="primary", use_container_width=True):
+                    if not pasted.strip():
+                        st.warning("Paste at least one clause first.")
+                    else:
+                        st.session_state["last_report"] = auditor.audit_text(
+                            pasted, domain_override=domain_val, state_override=state_val
+                        )
+                        st.session_state["uploaded_pdf_bytes"] = None
+                        st.rerun()
+
+            else:
+                col_s1, col_s2 = st.columns([4, 1], vertical_alignment="center")
+                with col_s1:
+                    sample_choice = st.selectbox(
+                        "Sample",
+                        ["sample_rental_agreement.txt", "sample_employment_agreement.txt"],
+                        label_visibility="collapsed",
+                    )
+                sample_path = Path(PROJECT_ROOT) / "examples" / sample_choice
+                with col_s2:
+                    run_sample = st.button("Audit Sample", type="primary", use_container_width=True)
+                if run_sample:
+                    st.session_state["last_report"] = auditor.audit_file(
+                        sample_path, domain_override=domain_val, state_override=state_val
+                    )
+                    st.session_state["uploaded_pdf_bytes"] = None
+                    st.rerun()
+
+        if has_report:
+            _render_report(st.session_state["last_report"])
 
     with tab_statutes:
-        q = st.text_input("Search Indian Central Acts + Model Tenancy Act", placeholder="e.g. restraint of trade non-compete")
-        q_domain = st.selectbox("Filter Domain", ["general", "employment", "rental"], key="rag_dom")
-        q_state = st.text_input("Filter State (optional)", key="rag_state")
+        c1, c2 = st.columns([3, 1])
+        with c1:
+            q = st.text_input("Query", placeholder="Search Indian statutes (e.g. security deposit, restraint of trade)", label_visibility="collapsed")
+        with c2:
+            q_domain = st.selectbox("Domain Filter", ["general", "employment", "rental"], key="rag_dom", label_visibility="collapsed")
         if q.strip():
             hits = auditor.retriever.retrieve(
                 query=q,
                 domain=q_domain,
-                detected_state=q_state.strip().lower() or None,
+                detected_state=state_opt.strip().lower() or None,
                 top_k=6,
             )
             for s in hits:
-                with st.expander(f"{s.act} — Section {s.section}: {s.title} ({s.jurisdiction})"):
-                    st.write(s.text)
-                    st.caption(f"Domains: {', '.join(s.domains)} | Source: {s.source_url}")
+                st.markdown(
+                    f'<div class="cp-statute-card">'
+                    f'<div class="cp-card-head">'
+                    f'<span class="cp-card-title">{html.escape(s.act)} — Sec. {html.escape(s.section)}</span>'
+                    f'<span class="cp-cit">{html.escape(s.jurisdiction)}</span>'
+                    f'</div>'
+                    f'<div class="cp-plain" style="margin-top:0.35rem;">{html.escape(s.title)}: {html.escape(s.text)}</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
 
 
 if __name__ == "__main__":

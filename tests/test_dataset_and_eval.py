@@ -33,7 +33,12 @@ def test_build_datasets_produces_scaled_grounded_jsonl(tmp_path: Path) -> None:
 
 
 def test_colab_and_kaggle_notebooks_are_valid_json() -> None:
-    for nb_name in ("colab_finetune_qwen25_3b.ipynb", "kaggle_finetune_qwen25_3b.ipynb"):
+    for nb_name in (
+        "colab_finetune_qwen25_3b.ipynb",
+        "kaggle_finetune_qwen25_3b.ipynb",
+        "colab_run_civicpulse_ui.ipynb",
+        "kaggle_run_civicpulse_ui.ipynb",
+    ):
         nb_path = PROJECT_ROOT / "notebooks" / nb_name
         data = json.loads(nb_path.read_text(encoding="utf-8"))
         assert data["nbformat"] == 4

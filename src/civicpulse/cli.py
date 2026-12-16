@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 import subprocess
 import sys
@@ -40,9 +41,12 @@ def audit(
     inlegalbert_path: Optional[Path] = typer.Option(
         None, help="Optional path to CPU-trained InLegalBERT model dir"
     ),
+    verbose: bool = typer.Option(False, "--verbose", help="Show per-page clause score logs"),
     json_out: bool = typer.Option(False, "--json", help="Print raw JSON report"),
 ) -> None:
     """Audit an Indian rental or employment agreement from PDF, Word, image, or raw text."""
+    if verbose:
+        logging.basicConfig(level=logging.INFO, format="%(name)s | %(message)s")
     if file is None and not text:
         console.print("[red]Provide either a file path or --text '...'[/red]")
         raise typer.Exit(code=2)
@@ -69,8 +73,9 @@ def audit(
         Panel.fit(
             f"[bold]Source:[/bold] {report.source_format} | "
             f"[bold]Domain:[/bold] {report.agreement_domain} | "
-            f"[bold]State:[/bold] {report.detected_state or 'Not specified'} | "
+            f"[bold]Jurisdiction:[/bold] {report.active_jurisdiction} | "
             f"[bold]Overall Risk:[/bold] {report.overall_risk.value}\n"
+            f"[bold]RAG Source:[/bold] {report.active_rag_source}\n"
             f"[bold]Citation Validity:[/bold] {report.citation_validity_rate:.0%} | "
             f"[bold]Quote Grounding:[/bold] {report.quote_grounding_rate:.0%}",
             title="CivicPulse Legal-Aid Audit",
@@ -80,6 +85,21 @@ def audit(
         console.print(f"[cyan]Ingestion:[/cyan] {note}")
     for warn in report.jurisdiction_warnings:
         console.print(f"[yellow]Jurisdiction Note:[/yellow] {warn}")
+
+    if report.page_summaries:
+        ptable = Table(title="Page-by-Page Risk Triage (Clause-Max)", show_header=True, header_style="bold magenta")
+        ptable.add_column("Page", width=8)
+        ptable.add_column("Risk", width=9)
+        ptable.add_column("Max Score", width=10)
+        ptable.add_column("Trigger Clauses")
+        for ps in report.page_summaries:
+            ptable.add_row(
+                f"Page {ps.page_number}",
+                ps.overall_risk.value,
+                f"{ps.max_risk_score:.2f}",
+                ", ".join(ps.top_trigger_clause_ids) or "None",
+            )
+        console.print(ptable)
 
     table = Table(show_header=True, header_style="bold cyan")
     table.add_column("Clause", width=8)

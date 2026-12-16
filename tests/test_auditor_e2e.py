@@ -44,3 +44,19 @@ def test_legacy_state_rental_abstains_safely() -> None:
     assert report.detected_state == "maharashtra"
     assert report.findings[0].risk_level == RiskLevel.ABSTAIN
     assert "Maharashtra Rent Control Act, 1999" in (report.findings[0].abstention_reason or "")
+
+
+def test_irrelevant_documents_are_rejected_with_abstain() -> None:
+    auditor = AgreementAuditor()
+    for junk in (
+        "Grocery List: 2kg tomatoes, 1 litre milk, bread, butter, coffee.",
+        "def fibonacci(n):\n    return n if n <= 1 else fibonacci(n-1) + fibonacci(n-2)",
+        "John Doe - Software Engineer Resume. Skills: Python, Docker, Kubernetes, React, SQL.",
+        "   ",
+    ):
+        rep = auditor.audit_text(junk)
+        assert rep.is_relevant_agreement is False
+        assert rep.overall_risk == RiskLevel.ABSTAIN
+        assert rep.relevance_reason is not None
+        assert rep.findings[0].risk_level == RiskLevel.ABSTAIN
+

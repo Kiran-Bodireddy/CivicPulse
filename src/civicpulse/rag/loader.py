@@ -26,12 +26,13 @@ SUPPORTED_EXTENSIONS = (
 
 @dataclass
 class LoadedDocument:
-    """Extracted text plus ingestion provenance metadata."""
+    """Extracted text plus ingestion provenance metadata and per-page text."""
 
     text: str
     source_format: str
     pages_total: int = 1
     pages_ocr: int = 0
+    pages: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
 
@@ -76,6 +77,7 @@ def _load_image_bytes(data: bytes) -> LoadedDocument:
         source_format="image",
         pages_total=1,
         pages_ocr=1,
+        pages=["\n".join(lines)],
         notes=notes,
     )
 
@@ -102,15 +104,19 @@ def _load_pdf_bytes(data: bytes) -> LoadedDocument:
             page_texts.append("\n".join(ocr_lines))
         elif raw:
             page_texts.append(raw)
+        else:
+            page_texts.append("")
 
     notes: list[str] = []
     if ocr_pages:
         notes.append(f"Applied offline OCR to {ocr_pages}/{len(doc)} scanned PDF page(s).")
+    non_empty = [p for p in page_texts if p.strip()]
     return LoadedDocument(
-        text="\n\n".join(page_texts).strip(),
+        text="\n\n".join(non_empty).strip(),
         source_format="pdf",
         pages_total=len(doc),
         pages_ocr=ocr_pages,
+        pages=page_texts,
         notes=notes,
     )
 

@@ -1,4 +1,4 @@
-"""Agreement clause segmentation, domain classification, and Indian state detection."""
+"""Agreement clause segmentation, legal-system/state detection, boilerplate guard, and relevance check."""
 
 from __future__ import annotations
 
@@ -8,8 +8,9 @@ from typing import Literal
 from civicpulse.config import LEGACY_RENT_STATES, MTA_ADOPTED_STATES
 from civicpulse.schemas import AgreementClause
 
+# Matches: "2.2 Title...", "2.2. Title...", "6.2: Text...", "1. Rent...", "Clause 4: ..."
 _CLAUSE_START_RE = re.compile(
-    r"(?m)^(?:\s*(?:CLAUSE|SECTION)\s+)?(\d+(?:\.\d+)?)[.):]\s+(.*)$",
+    r"(?m)^\s*(?:CLAUSE|SECTION|ARTICLE)?\s*(\d+\.\d+\.?|\d+[.):])\s+(.*)$",
     re.IGNORECASE,
 )
 
@@ -28,7 +29,13 @@ _RENTAL_TERMS = (
     "lock-in",
     "sub-let",
     "sublet",
+    "subletting",
     "monthly rent",
+    "holdover",
+    "habitable",
+    "habitability",
+    "renewal",
+    "utilities",
 )
 
 _EMPLOYMENT_TERMS = (
@@ -83,28 +90,84 @@ _STATE_AND_CITY_MAP: dict[str, str] = {
     "ahmedabad": "gujarat",
 }
 
+_US_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("USD currency ($)", re.compile(r"\$\s?\d[\d,]*(?:\.\d{2})?")),
+    ("USD/ACH", re.compile(r"\b(?:USD|ACH|HO-4|FDCPA|HUD)\b")),
+    ("Lead-based paint (1978)", re.compile(r"\blead[-\s]based\s+paint\b|\b1978\b", re.I)),
+    ("US legal fee/jury terms", re.compile(r"\b(?:attorney'?s\s+fees|jury\s+trial|small\s+claims)\b", re.I)),
+    ("US state/ZIP", re.compile(r"\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\b")),
+    (
+        "US state name",
+        re.compile(
+            r"\b(?:California|Texas|New York|Florida|Illinois|Washington|Massachusetts|"
+            r"New Jersey|Georgia|Arizona|Colorado|Virginia|North Carolina|Ohio|Pennsylvania|Michigan)\b"
+        ),
+    ),
+)
 
-def parse_agreement_clauses(raw_text: str) -> list[AgreementClause]:
-    """Segment raw agreement text into clean numbered clauses."""
+_INDIA_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("INR currency (Rs./₹)", re.compile(r"(?:₹|\bRs\.?\s*\d|\bINR\b|\blakhs?\b|\bcrores?\b)", re.I)),
+    ("Indian statutory reference", re.compile(r"\b(?:Indian Contract Act|Transfer of Property Act|Model Tenancy Act|Registration Act|Indian Stamp Act|Code on Wages)\b", re.I)),
+    ("Indian tenancy/payment terms", re.compile(r"\b(?:Leave and Licen[cs]e|Sub-Registrar|Aadhaar|UPI|NEFT|Stamp Paper|India)\b", re.I)),
+)
+
+_BOILERPLATE_HEADINGS_OR_BODY = re.compile(
+    r"\b(?:severability|entire\s+agreement|integration|counterparts|headings\s+are\s+for|"
+    r"in\s+witness\s+whereof|executed\s+this\s+agreement|landlord\s+signature|tenant\s+signature|"
+    r"no\s+oral\s+modification|successors\s+and\s+assigns|if\s+any\s+provision.{0,40}invalid\s+or\s+unenforceable|"
+    r"remaining\s+provisions\s+shall\s+remain\s+in\s+full\s+force|notices?\s+shall\s+be\s+(?:deemed\s+)?(?:given|delivered|sent))\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+_PREDATORY_GUARD_RE = re.compile(
+    r"\b(?:attorney'?s\s+fees|prevailing\s+party|unilateral|lockout|disconnect|utility|utilities|"
+    r"without\s+notice|any\s+hour|24/7|as-?is|structural|foundation|roof|hvac|indemnif|"
+    r"gross\s+negligence|willful\s+misconduct|holdover|300%|115%|auto[-\s]?renew|"
+    r"accelerat|late\s+fee|non[-\s]?compete|forfeit|penalty|arbitrat|waiv(?:e|ing)\s+(?:the\s+)?right\s+to|"
+    r"jury|class\s+action|terminate\s+without\s+cause|72[-\s]?hour|camera|locks?)\b",
+    re.IGNORECASE,
+)
+
+
+def parse_agreement_clauses(
+    raw_text: str, page_number: int | None = None
+) -> list[AgreementClause]:
+    """Segment agreement text into granular numbered clauses (never merging distinct sub-clauses)."""
     text = raw_text.strip()
     if not text:
         return []
 
     matches = list(_CLAUSE_START_RE.finditer(text))
     if not matches:
-        paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", text) if p.strip()]
+        paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", text) if len(p.strip()) >= 15]
+        if not paragraphs:
+            paragraphs = [text]
         return [
             AgreementClause(
-                clause_id=f"P{i + 1}",
+                clause_id=f"P{page_number}.{i + 1}" if page_number else f"P{i + 1}",
                 heading=para[:60].splitlines()[0],
                 text=para,
+                page_number=page_number,
             )
             for i, para in enumerate(paragraphs)
         ]
 
     clauses: list[AgreementClause] = []
+    # Preserve leading preamble only if substantial/multi-line (ignore 1-line document headers)
+    if matches[0].start() > 40:
+        preamble = text[: matches[0].start()].strip()
+        if len(preamble) >= 120 or "\n" in preamble:
+            clauses.append(
+                AgreementClause(
+                    clause_id=f"P{page_number}.0" if page_number else "P0",
+                    heading=preamble[:60].splitlines()[0],
+                    text=preamble,
+                    page_number=page_number,
+                )
+            )
+
     for idx, match in enumerate(matches):
-        clause_num = match.group(1).strip()
+        clause_num = match.group(1).strip().rstrip(".) :")
         first_line = match.group(2).strip()
         start = match.start()
         end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
@@ -115,9 +178,22 @@ def parse_agreement_clauses(raw_text: str) -> list[AgreementClause]:
                 clause_id=f"C{clause_num}",
                 heading=heading,
                 text=block,
+                page_number=page_number,
             )
         )
     return clauses
+
+
+def parse_pages_to_clauses(
+    pages: list[str],
+) -> list[AgreementClause]:
+    """Parse multi-page PDF text page-by-page so every clause retains exact page_number."""
+    all_clauses: list[AgreementClause] = []
+    for idx, page_text in enumerate(pages, start=1):
+        if not page_text.strip():
+            continue
+        all_clauses.extend(parse_agreement_clauses(page_text, page_number=idx))
+    return all_clauses
 
 
 def detect_agreement_domain(
@@ -137,10 +213,35 @@ def detect_agreement_domain(
     return "general"
 
 
-def detect_indian_state(raw_text: str) -> str | None:
-    """Detect the governing Indian state from jurisdiction/city mentions."""
+def detect_legal_system(
+    raw_text: str,
+) -> tuple[Literal["India", "US", "Other", "Unknown"], list[str]]:
+    """Detect whether contract is Indian, US-style, or unknown before applying Indian statutes."""
+    us_signals = [label for label, pat in _US_PATTERNS if pat.search(raw_text)]
+    india_signals = [label for label, pat in _INDIA_PATTERNS if pat.search(raw_text)]
+
     lower = raw_text.lower()
-    # Prefer explicit "courts at <city>" or "state of <state>" phrases first
+    indian_state_hits = [
+        tok for tok in _STATE_AND_CITY_MAP if re.search(rf"\b{re.escape(tok)}\b", lower)
+    ]
+    if indian_state_hits:
+        india_signals.append(f"Indian location ({indian_state_hits[0].title()})")
+
+    if len(us_signals) >= 2 and len(us_signals) > len(india_signals):
+        return "US", us_signals
+    if us_signals and not india_signals:
+        return "US", us_signals
+    return "India", india_signals
+
+
+def detect_indian_state(
+    raw_text: str, legal_system: str | None = None
+) -> str | None:
+    """Detect the governing Indian state only when document is Indian (or unknown with explicit state)."""
+    if legal_system == "US":
+        return None
+
+    lower = raw_text.lower()
     jurisdiction_match = re.search(
         r"(?:jurisdiction|courts\s+(?:at|in)|state\s+of|situated\s+at|situated\s+in)\s+([a-z\s]{3,30})",
         lower,
@@ -157,17 +258,101 @@ def detect_indian_state(raw_text: str) -> str | None:
     return None
 
 
+def is_standard_boilerplate(clause_text: str) -> bool:
+    """Return True for routine boilerplate (severability, notices, signatures) lacking predatory triggers."""
+    if not _BOILERPLATE_HEADINGS_OR_BODY.search(clause_text):
+        return False
+    if _PREDATORY_GUARD_RE.search(clause_text):
+        return False
+    return True
+
+
+_AGREEMENT_SIGNAL_TERMS = (
+    *_RENTAL_TERMS,
+    *_EMPLOYMENT_TERMS,
+    "agreement",
+    "contract",
+    "deed",
+    "covenant",
+    "indemnity",
+    "indemnify",
+    "indemnification",
+    "arbitration",
+    "arbitrator",
+    "confidential",
+    "confidentiality",
+    "intellectual property",
+    "stamp duty",
+    "registration",
+    "registered",
+    "unregistered",
+    "jurisdiction",
+    "termination",
+    "severance",
+    "severability",
+    "forfeit",
+    "liquidated damages",
+    "penalty",
+    "late fee",
+    "acceleration",
+    "waiver",
+    "consent",
+    "biometric",
+    "personal data",
+    "compensation",
+    "whereas",
+    "hereby",
+    "party",
+    "parties",
+    "witnesseth",
+)
+
+
+def assess_agreement_relevance(raw_text: str) -> tuple[bool, str | None]:
+    """Check whether input text appears to be an agreement/contract rather than unrelated content."""
+    stripped = raw_text.strip()
+    if len(stripped) < 15:
+        return False, "Input is too short or empty to contain an agreement clause."
+
+    lower = stripped.lower()
+    hits = {term for term in _AGREEMENT_SIGNAL_TERMS if re.search(rf"\b{re.escape(term)}\b", lower)}
+
+    has_clause_numbering = bool(_CLAUSE_START_RE.search(stripped))
+    if len(hits) >= 2:
+        return True, None
+    if len(hits) == 1 and (has_clause_numbering or len(stripped.split()) <= 45):
+        return True, None
+
+    return (
+        False,
+        "Uploaded content does not appear to be an Indian rental, lease, employment, or commercial "
+        "agreement (no contractual, tenancy, or employment terms detected). Refusing to guess.",
+    )
+
+
 def get_jurisdiction_warnings(
-    domain: str, detected_state: str | None
+    domain: str,
+    detected_state: str | None,
+    legal_system: str = "India",
+    system_signals: list[str] | None = None,
 ) -> list[str]:
-    """Return explicit warnings when state-specific laws override Central-Model rules."""
+    """Return explicit warnings about governing legal system and Indian state-act applicability."""
     warnings: list[str] = []
+    if legal_system == "US":
+        sig_str = ", ".join(system_signals or ["USD/US terms"])
+        warnings.append(
+            f"Non-Indian (US-style) lease signals detected ({sig_str}). Indian state Rent Control "
+            "and Model Tenancy Act rules are withheld; clauses are evaluated for contractual risk."
+        )
+        return warnings
+
     if domain in ("rental", "mixed"):
         if detected_state is None:
-            warnings.append(
-                "No Indian state detected. Rent control and stamp duty are State subjects; "
-                "Model Tenancy Act (2021) rules are shown as a Central blueprint only."
-            )
+            if legal_system == "India":
+                warnings.append(
+                    "No Indian state detected. Rent control and stamp duty are State subjects; "
+                    "Model Tenancy Act (2021) rules are shown as a Central blueprint only."
+                )
         elif detected_state in MTA_ADOPTED_STATES:
             warnings.append(
                 f"Detected state '{detected_state.title()}' has aligned with the Model Tenancy Act "

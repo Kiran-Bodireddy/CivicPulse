@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import html
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import streamlit as st
@@ -779,6 +782,68 @@ def _build_theme_css(theme_name: str) -> str:
     padding: 0.75rem;
     box-shadow: var(--cp-shadow);
   }}
+  .st-key-sys_monitor_dock {{
+    position: fixed !important;
+    right: 20px !important;
+    bottom: 18px !important;
+    z-index: 999 !important;
+    width: auto !important;
+    min-width: 150px;
+    max-width: 315px;
+    background: var(--cp-card);
+    border: 1.5px solid var(--cp-border);
+    border-radius: 16px;
+    padding: 0.55rem 0.85rem;
+    box-shadow: var(--cp-shadow);
+  }}
+  .cp-sys-panel {{
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-bottom: 0.35rem;
+  }}
+  .cp-sys-head {{
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.67rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--cp-muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }}
+  .cp-sys-row {{
+    display: flex;
+    flex-direction: column;
+    gap: 0.22rem;
+  }}
+  .cp-sys-label {{
+    display: flex;
+    justify-content: space-between;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.73rem;
+    font-weight: 600;
+    color: var(--cp-ink);
+  }}
+  .cp-sys-sub {{
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.67rem;
+    color: var(--cp-muted);
+  }}
+  .cp-sys-bar {{
+    height: 7px;
+    width: 100%;
+    border-radius: 999px;
+    background: var(--cp-panel);
+    border: 1px solid {pill_border};
+    overflow: hidden;
+  }}
+  .cp-sys-fill {{
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.35s ease;
+  }}
 
   @media (prefers-reduced-motion: reduce) {{
     html, body, .stApp {{ scroll-behavior: auto; }}
@@ -1255,6 +1320,145 @@ def _render_report(report: AuditReport) -> None:
     st.markdown(f'<div class="cp-disclaimer">{html.escape(report.disclaimer)}</div>', unsafe_allow_html=True)
 
 
+def _collect_system_telemetry(analyzer: object | None = None) -> dict[str, object]:
+    """Collect live CPU, RAM, GPU utilization, VRAM, and active inference device."""
+    cpu_pct: float | None = None
+    ram_used_gb: float | None = None
+    ram_total_gb: float | None = None
+    ram_pct: float | None = None
+
+    try:
+        import psutil
+
+        cpu_pct = float(psutil.cpu_percent(interval=0.08))
+        vm = psutil.virtual_memory()
+        ram_used_gb = vm.used / (1024**3)
+        ram_total_gb = vm.total / (1024**3)
+        ram_pct = float(vm.percent)
+    except Exception:
+        pass
+
+    gpu_name = "CPU Only (No CUDA)"
+    gpu_util_pct: float | None = None
+    vram_used_gb: float | None = None
+    vram_total_gb: float | None = None
+    cuda_active = False
+
+    try:
+        import torch
+
+        cuda_active = bool(torch.cuda.is_available())
+        if cuda_active:
+            gpu_name = str(torch.cuda.get_device_name(0))
+            free_b, total_b = torch.cuda.mem_get_info(0)
+            vram_total_gb = total_b / (1024**3)
+            vram_used_gb = (total_b - free_b) / (1024**3)
+    except Exception:
+        pass
+
+    smi = shutil.which("nvidia-smi")
+    if smi:
+        try:
+            proc = subprocess.run(
+                [
+                    smi,
+                    "--query-gpu=name,utilization.gpu,memory.used,memory.total",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                parts = [p.strip() for p in proc.stdout.strip().splitlines()[0].split(",")]
+                if len(parts) >= 4:
+                    gpu_name = parts[0] or gpu_name
+                    gpu_util_pct = float(parts[1])
+                    vram_used_gb = float(parts[2]) / 1024.0
+                    vram_total_gb = float(parts[3]) / 1024.0
+                    cuda_active = True
+        except Exception:
+            pass
+
+    engine_name = type(analyzer).__name__ if analyzer is not None else "RuleAssistedAnalyzer"
+    if engine_name == "HFLoraAnalyzer":
+        model_loaded = getattr(analyzer, "model", None) is not None
+        if cuda_active:
+            pipeline_note = (
+                "Parse/RAG: CPU | Qwen2.5-3B: GPU (Loaded)"
+                if model_loaded
+                else "Parse/RAG: CPU | Qwen2.5-3B: GPU (Lazy)"
+            )
+        else:
+            pipeline_note = "Parse/RAG/Qwen: CPU"
+    elif engine_name == "OllamaAnalyzer":
+        pipeline_note = "Parse/RAG: CPU | Qwen: Ollama"
+    else:
+        pipeline_note = f"Parse/RAG/{engine_name.replace('Analyzer', '')}: CPU"
+
+    return {
+        "cpu_pct": cpu_pct,
+        "ram_used_gb": ram_used_gb,
+        "ram_total_gb": ram_total_gb,
+        "ram_pct": ram_pct,
+        "cuda_active": cuda_active,
+        "gpu_name": gpu_name,
+        "gpu_util_pct": gpu_util_pct,
+        "vram_used_gb": vram_used_gb,
+        "vram_total_gb": vram_total_gb,
+        "pipeline_note": pipeline_note,
+    }
+
+
+def _build_telemetry_html(stats: dict[str, object]) -> str:
+    """Render compact Neo-Brutalist CPU/RAM/GPU telemetry HTML without blank lines."""
+    cpu_pct = stats.get("cpu_pct")
+    ram_pct = stats.get("ram_pct")
+    ram_used = stats.get("ram_used_gb")
+    ram_total = stats.get("ram_total_gb")
+    gpu_name = str(stats.get("gpu_name") or "CPU Only")
+    gpu_util = stats.get("gpu_util_pct")
+    vram_used = stats.get("vram_used_gb")
+    vram_total = stats.get("vram_total_gb")
+    pipeline_note = str(stats.get("pipeline_note") or "")
+
+    cpu_label = f"{cpu_pct:.0f}%" if isinstance(cpu_pct, (int, float)) else "N/A"
+    cpu_w = min(100.0, max(0.0, float(cpu_pct))) if isinstance(cpu_pct, (int, float)) else 0.0
+    ram_text = (
+        f"{ram_used:.1f} / {ram_total:.1f} GB ({ram_pct:.0f}%)"
+        if isinstance(ram_used, (int, float)) and isinstance(ram_total, (int, float)) and isinstance(ram_pct, (int, float))
+        else "N/A"
+    )
+
+    if isinstance(vram_used, (int, float)) and isinstance(vram_total, (int, float)) and vram_total > 0:
+        vram_pct = min(100.0, max(0.0, (vram_used / vram_total) * 100.0))
+        vram_label = f"{vram_used:.1f} / {vram_total:.1f} GB"
+        gpu_bar_w = min(100.0, max(0.0, float(gpu_util))) if isinstance(gpu_util, (int, float)) else vram_pct
+        gpu_pct_str = f"{gpu_util:.0f}% util" if isinstance(gpu_util, (int, float)) else f"{vram_pct:.0f}% VRAM"
+    else:
+        vram_label = "No CUDA GPU"
+        gpu_bar_w = 0.0
+        gpu_pct_str = "Inactive"
+
+    return (
+        '<div class="cp-sys-panel">'
+        '<div class="cp-sys-head"><span>Compute Monitor</span><span>LIVE</span></div>'
+        '<div class="cp-sys-row">'
+        f'<div class="cp-sys-label"><span>CPU</span><span>{html.escape(cpu_label)}</span></div>'
+        f'<div class="cp-sys-bar"><div class="cp-sys-fill" style="width:{cpu_w:.1f}%;background:#ef5533;"></div></div>'
+        f'<div class="cp-sys-sub">RAM: {html.escape(ram_text)}</div>'
+        '</div>'
+        '<div class="cp-sys-row">'
+        f'<div class="cp-sys-label"><span>GPU</span><span>{html.escape(gpu_pct_str)}</span></div>'
+        f'<div class="cp-sys-bar"><div class="cp-sys-fill" style="width:{gpu_bar_w:.1f}%;background:#0d9488;"></div></div>'
+        f'<div class="cp-sys-sub">{html.escape(gpu_name)} | VRAM: {html.escape(vram_label)}</div>'
+        '</div>'
+        f'<div class="cp-sys-sub">{html.escape(pipeline_note)}</div>'
+        '</div>'
+    )
+
+
 def main() -> None:
     if "dark_mode" not in st.session_state:
         st.session_state["dark_mode"] = False
@@ -1446,6 +1650,14 @@ def main() -> None:
                     f'</div>',
                     unsafe_allow_html=True,
                 )
+
+    with st.container(key="sys_monitor_dock"):
+        if st.session_state.get("show_sys_monitor", False):
+            stats = _collect_system_telemetry(auditor.analyzer)
+            st.markdown(_build_telemetry_html(stats), unsafe_allow_html=True)
+            if st.button("Refresh Usage", key="refresh_sys_stats", use_container_width=True):
+                st.rerun()
+        st.toggle("CPU / GPU", key="show_sys_monitor")
 
 
 if __name__ == "__main__":

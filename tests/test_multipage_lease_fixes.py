@@ -23,7 +23,9 @@ from civicpulse.ui import (
     _build_executive_bento_html,
     _build_finding_card_html,
     _build_insights_row_html,
+    _build_telemetry_html,
     _build_theme_css,
+    _collect_system_telemetry,
     _format_markdown_brief,
 )
 
@@ -406,3 +408,18 @@ def test_parse_llm_json_finding_handles_truncation() -> None:
     assert parsed.risk_score >= 0.80
     assert "Unfair lock-in" in parsed.issue_summary
     assert parsed.page_number == 2
+
+
+def test_bottom_right_telemetry_toggle_and_css() -> None:
+    css = _build_theme_css("Light")
+    assert ".st-key-sys_monitor_dock" in css
+    assert "bottom: 18px" in css
+    assert "right: 20px" in css
+
+    stats = _collect_system_telemetry(AgreementAuditor().analyzer)
+    assert "pipeline_note" in stats
+    markup = _build_telemetry_html(stats)
+    assert "\n\n" not in markup
+    assert "Compute Monitor" in markup
+    assert "CPU" in markup
+    assert "GPU" in markup

@@ -112,19 +112,27 @@ _INDIA_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _BOILERPLATE_HEADINGS_OR_BODY = re.compile(
-    r"\b(?:severability|entire\s+agreement|integration|counterparts|headings\s+are\s+for|"
+    r"(?:\b(?:severability|entire\s+agreement|integration|counterparts|headings\s+are\s+for|"
     r"in\s+witness\s+whereof|executed\s+this\s+agreement|landlord\s+signature|tenant\s+signature|"
-    r"no\s+oral\s+modification|successors\s+and\s+assigns|if\s+any\s+provision.{0,40}invalid\s+or\s+unenforceable|"
-    r"remaining\s+provisions\s+shall\s+remain\s+in\s+full\s+force|notices?\s+shall\s+be\s+(?:deemed\s+)?(?:given|delivered|sent))\b",
+    r"signature\s+of\s+(?:lessor|lessee|landlord|tenant)|witness\s*\d+|e-stamp\s+certificate|"
+    r"made\s+and\s+executed\s+at|no\s+oral\s+modification|successors\s+and\s+assigns|"
+    r"if\s+any\s+provision.{0,40}invalid\s+or\s+unenforceable|"
+    r"remaining\s+provisions\s+shall\s+remain\s+in\s+full\s+force|"
+    r"notices?\s+shall\s+be\s+(?:deemed\s+)?(?:given|delivered|sent))\b"
+    r"|lessor\s*\(owner\)|lessee\s*\(tenant\))",
     re.IGNORECASE | re.DOTALL,
 )
 
 _PREDATORY_GUARD_RE = re.compile(
-    r"\b(?:attorney'?s\s+fees|prevailing\s+party|unilateral|lockout|disconnect|utility|utilities|"
-    r"without\s+notice|any\s+hour|24/7|as-?is|structural|foundation|roof|hvac|indemnif|"
-    r"gross\s+negligence|willful\s+misconduct|holdover|300%|115%|auto[-\s]?renew|"
-    r"accelerat|late\s+fee|non[-\s]?compete|forfeit|penalty|arbitrat|waiv(?:e|ing)\s+(?:the\s+)?right\s+to|"
-    r"jury|class\s+action|terminate\s+without\s+cause|72[-\s]?hour|camera|locks?)\b",
+    r"\b(?:attorney'?s\s+fees|advocate\s+fees|prevailing\s+party|unilateral|nominated\s+by|"
+    r"lockout|disconnect|disconnection|utility|utilities|without\s+(?:prior\s+)?notice|"
+    r"any\s+hour|24/7|as-?is|structural|foundation|roof|hvac|concealed\s+plumbing|"
+    r"waterproofing|construction\s+defects|indemnif|gross\s+negligence|willful\s+(?:misconduct|default)|"
+    r"holdover|300%|115%|auto[-\s]?renew|automatically\s+stand\s+renewed|step-up|locked-in|"
+    r"lock-in|accelerat|late\s+fee|delayed-payment|compound\s+interest|liquidated\s+damages|"
+    r"non[-\s]?compete|forfeit|penalty|refurbishment|arbitrat|waiv(?:e|ing)\s+(?:the\s+|any\s+)?right|"
+    r"jury|class\s+action|terminate\s+without\s+cause|72[-\s]?hour|48[-\s]?hour|camera|locks?|smart-lock|"
+    r"appropriate\s+every\s+sum|applied\s+first)\b",
     re.IGNORECASE,
 )
 
@@ -172,6 +180,15 @@ def parse_agreement_clauses(
         start = match.start()
         end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
         block = text[start:end].strip()
+        # Skip standalone ALL-CAPS numbered section dividers (e.g. "2. TENURE, LOCK-IN PERIOD...")
+        if (
+            "\n" not in block
+            and len(block) < 110
+            and "." not in first_line
+            and block == block.upper()
+            and re.match(r"^\d+[.):]?\s+[A-Z0-9\s,&/'-]+$", block)
+        ):
+            continue
         heading = first_line.split(":")[0].split(".")[0][:80].strip() or f"Clause {clause_num}"
         clauses.append(
             AgreementClause(

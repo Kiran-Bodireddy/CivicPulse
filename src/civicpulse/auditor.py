@@ -159,20 +159,22 @@ _AUDIT_RULES: tuple[_RulePattern, ...] = (
     _RulePattern(
         name="unilateral_arbitrator",
         pattern=re.compile(
-            r"(?:sole\s+arbitrator|arbitrator).{0,140}(?:appointed\s+exclusively|nominated\s+unilaterally|"
-            r"solely\s+by\s+the\s+(?:company|managing\s+director|ceo|landlord))",
+            r"(?:(?:sole\s+arbitrator|arbitrator).{0,140}(?:appointed\s+exclusively|unilaterally\s+nominated|"
+            r"nominated\s+unilaterally|nominated\s+by\s+the\s+(?:lessor|landlord|company|managing\s+director)|"
+            r"solely\s+by\s+the\s+(?:company|managing\s+director|ceo|landlord|lessor))"
+            r"|(?:lessee|tenant).{0,100}bear\s+100%\s+of\s+the\s+arbitrator'?s\s+fees)",
             re.IGNORECASE | re.DOTALL,
         ),
         domains=("employment", "rental", "mixed", "general"),
         risk_level=RiskLevel.HIGH,
         risk_score=0.91,
-        issue_summary="Unilateral appointment of sole arbitrator by one party is invalid.",
+        issue_summary="Unilateral appointment of sole arbitrator or one-sided arbitration cost shifting.",
         plain_english=(
-            "One party cannot unilaterally select the sole arbitrator; appointment must be mutual or "
-            "court-assisted to ensure impartiality."
+            "One party cannot unilaterally select the sole arbitrator or force the other party to pay "
+            "100% of arbitration and advocate costs while keeping unilateral court remedies."
         ),
         indian_citations=(("Arbitration and Conciliation Act, 1996", "12(5)"),),
-        suggested_redline="Provide for mutual appointment of an independent arbitrator.",
+        suggested_redline="Provide for mutual appointment of an independent arbitrator and balanced cost allocation.",
     ),
     _RulePattern(
         name="court_access_waiver",
@@ -214,9 +216,11 @@ _AUDIT_RULES: tuple[_RulePattern, ...] = (
     _RulePattern(
         name="auto_renewal_escalation_lockin",
         pattern=re.compile(
-            r"(?:auto(?:matically)?\s+renew|automatic\s+renewal).{0,260}"
-            r"(?:11\d%|1[2-9]\d%|increase\s+of\s+(?:1[5-9]|[2-9]\d)%|no\s+early\s+(?:exit|termination)|"
-            r"without\s+right\s+to\s+(?:cancel|opt[-\s]?out)|full\s+12[-\s]?month)",
+            r"(?:auto(?:matically)?\s+(?:stand\s+)?renew(?:ed)?|automatic\s+renewal).{0,260}"
+            r"(?:11\d%|1[2-9]\d%|(?:1[5-9]|[2-9]\d)%\s*(?:step-up|hike|increase)|"
+            r"(?:fifteen|twenty)\s+percent|increase\s+of\s+(?:1[5-9]|[2-9]\d)%|"
+            r"no\s+early\s+(?:exit|termination)|without\s+right\s+to\s+(?:cancel|opt[-\s]?out)|"
+            r"full\s+12[-\s]?month|locked-in\s+period)",
             re.IGNORECASE | re.DOTALL,
         ),
         domains=("rental", "mixed", "general"),
@@ -224,13 +228,38 @@ _AUDIT_RULES: tuple[_RulePattern, ...] = (
         risk_score=0.93,
         issue_summary="Automatic long-term renewal with steep rent escalation and no early exit lock-in.",
         plain_english=(
-            "This clause locks the tenant into a fresh 12-month term with a steep automatic rent hike "
-            "(such as 115%) without allowing early exit or adequate opt-out flexibility."
+            "This clause locks the tenant into a fresh multi-year term with a steep automatic rent hike "
+            "(such as 15% step-up or 115%) without allowing early exit or adequate opt-out flexibility."
         ),
         indian_citations=(("Consumer Protection Act, 2019", "2(46)"),),
         suggested_redline=(
             "Convert expired fixed terms to month-to-month tenancy or require explicit written renewal "
-            "consent with 60 days' prior notice and capped rent revision."
+            "consent with 30-60 days' prior notice and capped rent revision."
+        ),
+    ),
+    _RulePattern(
+        name="asymmetric_lockin_and_forfeiture",
+        pattern=re.compile(
+            r"(?:mandatory\s+lock-in|lock-in\s+period).{0,420}"
+            r"(?:forfeit\s+(?:the\s+)?(?:entire\s+)?security\s+deposit|liquidated\s+damages.{0,120}\d+\s+months)",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        domains=("rental", "mixed"),
+        risk_level=RiskLevel.HIGH,
+        risk_score=0.94,
+        issue_summary="Asymmetric lock-in period with full deposit forfeiture and multi-month exit penalty.",
+        plain_english=(
+            "Locking only the tenant in while forfeiting the entire security deposit plus months of "
+            "liquidated damages—even for emergencies, while the landlord can terminate on 30 days' "
+            "notice—is an unfair penalty under Section 74."
+        ),
+        indian_citations=(
+            ("Indian Contract Act, 1872", "74"),
+            ("Consumer Protection Act, 2019", "2(46)"),
+        ),
+        suggested_redline=(
+            "Make any lock-in reciprocal with a reasonable notice buyout (e.g., 1 month) and forbid "
+            "double penalties combining deposit forfeiture with extra liquidated damages."
         ),
     ),
     _RulePattern(
@@ -256,60 +285,90 @@ _AUDIT_RULES: tuple[_RulePattern, ...] = (
     _RulePattern(
         name="late_fee_and_rent_acceleration",
         pattern=re.compile(
-            r"(?:late\s+fee.{0,180}(?:per\s+day|/\s*day|daily|compounding)|"
+            r"(?:(?:late|delayed[-\s]?payment)\s+fee.{0,180}(?:per\s+day|/\s*day|daily|compounding)|"
+            r"compound\s+interest.{0,120}(?:1[89]|2\d|3\d)%|"
             r"accelerat(?:e|ion)|entire\s+remaining\s+rent|all\s+future\s+rent.{0,80}immediately\s+due)",
             re.IGNORECASE | re.DOTALL,
         ),
         domains=("rental", "mixed", "general"),
         risk_level=RiskLevel.HIGH,
         risk_score=0.95,
-        issue_summary="Compounding daily late fee or full remaining rent acceleration upon default.",
+        issue_summary="Compounding daily late fee, excessive interest, or full rent acceleration.",
         plain_english=(
-            "Daily compounding late fees or accelerating all remaining lease rent immediately upon a minor "
-            "default imposes a disproportionate penalty and traps the tenant in cascading default."
+            "Daily delayed-payment fees, 24% compounding interest, or accelerating all remaining rent "
+            "imposes a disproportionate penalty under Section 74 and traps the tenant in default."
         ),
         indian_citations=(
             ("Indian Contract Act, 1872", "74"),
             ("Consumer Protection Act, 2019", "2(46)"),
         ),
         suggested_redline=(
-            "Cap late fees to a one-time reasonable charge after a 5-day grace period and remove full "
-            "remaining rent acceleration."
+            "Cap late fees to a modest one-time charge or simple statutory interest after a 5-day grace "
+            "period and remove daily compounding penalties."
         ),
     ),
     _RulePattern(
         name="payment_application_waterfall",
         pattern=re.compile(
-            r"(?:(?:payments?|funds|mon(?:ey|ies)|amounts?|remittances?)\s+(?:received\s+from\s+(?:tenant|lessee)\s+)?"
-            r"(?:shall\s+be\s+|are\s+|will\s+be\s+)?applied\s+(?:first|initially|prior\s+to)\s+(?:to|toward|towards)\s+"
-            r"(?:any\s+)?(?:accrued\s+)?(?:late\s+fees?|penalt(?:y|ies)|administrative\s+(?:fees?|penalt(?:y|ies)|charges?)|"
-            r"interest|charges?|assessments?|reimbursements?)"
-            r"|applied\s+first\s+toward.{0,140}(?:late\s+fees?|penalt(?:y|ies)|assessments?)"
-            r".{0,180}(?:last(?:ly)?\s+(?:to|toward|towards)\s+(?:base\s+)?(?:monthly\s+)?rent|before\s+(?:base\s+)?rent))",
+            r"(?:(?:payments?|funds|mon(?:ey|ies)|amounts?|remittances?|sum\s+received)\s+"
+            r"(?:received\s+from\s+(?:tenant|lessee)\s+)?(?:shall\s+be\s+|are\s+|will\s+be\s+)?"
+            r"(?:applied|appropriated?)\s+(?:first|initially|prior\s+to)\s+(?:to|toward|towards)\s+"
+            r"(?:any\s+)?(?:accrued\s+)?(?:compound\s+interest|daily\s+delay|late\s+fees?|penalt(?:y|ies)|"
+            r"administrative\s+(?:fees?|penalt(?:y|ies)|charges?)|interest|charges?|assessments?|reimbursements?)"
+            r"|(?:applied|appropriate.{0,40})\s+first\s+toward.{0,160}"
+            r"(?:late\s+fees?|delay\s+fees?|compound\s+interest|penalt(?:y|ies)|assessments?|repair\s+bills)"
+            r".{0,180}(?:last(?:ly)?\s+(?:to|toward|towards)\s+(?:base\s+)?(?:monthly\s+)?rent|"
+            r"residual\s+balance.{0,40}(?:toward|to).{0,30}rent|before\s+(?:base\s+)?rent))",
             re.IGNORECASE | re.DOTALL,
         ),
         domains=("rental", "mixed", "general"),
         risk_level=RiskLevel.HIGH,
         risk_score=0.90,
-        issue_summary="Punitive payment allocation applying rent payments to fees and penalties before Base Rent.",
+        issue_summary="Punitive payment allocation applying rent payments to fees and penalties before Monthly Rent.",
         plain_english=(
-            "Applying funds first toward late fees, administrative penalties, and assessments before Base "
-            "Monthly Rent keeps base rent artificially unpaid and traps the tenant in perpetual default."
+            "Applying funds first toward interest, delay fees, and disputed repair bills before Monthly "
+            "Rent keeps rent artificially unpaid and traps the tenant in perpetual default."
         ),
         indian_citations=(
             ("Indian Contract Act, 1872", "74"),
             ("Consumer Protection Act, 2019", "2(46)"),
         ),
         suggested_redline=(
-            "Apply all tenant payments first toward current Base Monthly Rent and undisputed utilities "
-            "before any accrued fees or assessments, and honor restrictive payment notations."
+            "Apply all tenant payments first toward current Monthly Rent and undisputed utilities "
+            "before any accrued fees or assessments, and honor payment narrations."
+        ),
+    ),
+    _RulePattern(
+        name="arbitrary_deposit_deduction_and_hold",
+        pattern=re.compile(
+            r"(?:(?:automatic|mandatory),?\s+non-itemized.{0,140}(?:refurbishment|cleaning|painting)\s+deduction|"
+            r"refunded\s+(?:without\s+interest\s+)?only\s+(?:within\s+\d+\s+days\s+)?after\s+the\s+(?:lessor|landlord)"
+            r".{0,120}(?:inducts|finds|secures)\s+a\s+(?:replacement|new)\s+tenant)",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        domains=("rental", "mixed"),
+        risk_level=RiskLevel.HIGH,
+        risk_score=0.91,
+        issue_summary="Automatic non-itemized deposit deduction and indefinite refund hold tied to replacement tenant.",
+        plain_english=(
+            "Automatically deducting months of rent for painting/cleaning regardless of condition and "
+            "holding the deposit refund for 90+ days until a new tenant pays is unfair and punitive."
+        ),
+        indian_citations=(
+            ("Indian Contract Act, 1872", "74"),
+            ("Consumer Protection Act, 2019", "2(46)"),
+        ),
+        suggested_redline=(
+            "Allow deductions strictly for itemized, receipt-backed physical damage beyond normal wear "
+            "and tear, and refund the deposit on key handover."
         ),
     ),
     _RulePattern(
         name="structural_repair_shift",
         pattern=re.compile(
-            r"(?:as[-\s]?is|tenant\s+(?:assumes?|is\s+(?:solely\s+)?responsible\s+for|shall\s+bear))"
-            r".{0,220}(?:structural|foundation|roof|hvac|plumbing|major\s+repairs)",
+            r"(?:(?:as[-\s]?is|(?:tenant|lessee)\s+(?:assumes?|is\s+(?:solely\s+)?responsible\s+for|shall\s+bear))"
+            r".{0,320}(?:structural|foundation|roof|hvac|plumbing|concealed\s+plumbing|waterproofing|"
+            r"construction\s+defects|structural\s+cracks|major\s+repairs))",
             re.IGNORECASE | re.DOTALL,
         ),
         domains=("rental", "mixed"),
@@ -386,9 +445,11 @@ _AUDIT_RULES: tuple[_RulePattern, ...] = (
         name="self_help_eviction_and_lockout",
         pattern=re.compile(
             r"(?:disconnect\s+(?:essential\s+)?(?:electricity|water|utilities)|"
-            r"change\s+(?:the\s+)?(?:door\s+)?locks|lock\s*out|throw\s+out\s+belongings|"
-            r"remove.{0,40}curb|(?:72[-\s]?hour|terminate\s+without\s+cause).{0,160}"
-            r"(?:evict|possession|locks|utilities))",
+            r"(?:utility|utilities|amenity|amenities)\s+disconnection|"
+            r"deactivate\s+(?:lift|gate|rfid|access)|change\s+(?:the\s+)?(?:door\s+|smart[-\s]?lock\s+)?(?:locks|passcode)|"
+            r"lock\s*out|throw\s+out\s+belongings|shift\s+the\s+(?:lessee|tenant)'?s\s+belongings|"
+            r"remove.{0,40}curb|without\s+approaching\s+a\s+civil\s+court|"
+            r"(?:48|72)[-\s]?hour.{0,180}(?:evict|possession|locks|utilities|disconnection|terminate))",
             re.IGNORECASE | re.DOTALL,
         ),
         domains=("rental", "mixed"),
@@ -872,11 +933,30 @@ def _run_fast_hybrid_gate(
     return None
 
 
-def _parse_llm_json_finding(raw_reply: str, clause: AgreementClause) -> ClauseFinding:
-    """Parse strict JSON returned by Qwen/Ollama into a grounded ClauseFinding."""
+def _parse_llm_json_finding(raw_reply: str, clause: AgreementClause) -> ClauseFinding | None:
+    """Parse strict or truncated JSON returned by Qwen/Ollama into a grounded ClauseFinding."""
+    json_match = re.search(r"\{.*", raw_reply, re.DOTALL)
+    candidate = json_match.group(0) if json_match else raw_reply
     try:
-        json_match = re.search(r"\{.*\}", raw_reply, re.DOTALL)
-        data = json.loads(json_match.group(0) if json_match else raw_reply)
+        full_match = re.search(r"\{.*\}", candidate, re.DOTALL)
+        data = json.loads(full_match.group(0) if full_match else candidate)
+    except Exception:
+        # Attempt partial field extraction when output truncated after risk_level
+        risk_m = re.search(r'"risk_level"\s*:\s*"(HIGH|MEDIUM|LOW|SAFE|ABSTAIN)"', candidate)
+        if not risk_m:
+            return None
+        def _field(name: str) -> str:
+            m = re.search(rf'"{name}"\s*:\s*"((?:[^"\\]|\\.)*)"', candidate)
+            return m.group(1).encode("utf-8").decode("unicode_escape") if m else ""
+        data = {
+            "risk_level": risk_m.group(1),
+            "issue_summary": _field("issue_summary") or f"Reviewed {clause.clause_id}.",
+            "plain_english": _field("plain_english") or "Clause evaluated by model.",
+            "suggested_redline": _field("suggested_redline"),
+            "citations": [],
+        }
+
+    try:
         risk_lvl = RiskLevel(data.get("risk_level", "ABSTAIN"))
         return ClauseFinding(
             clause_id=str(data.get("clause_id", clause.clause_id)),
@@ -895,18 +975,8 @@ def _parse_llm_json_finding(raw_reply: str, clause: AgreementClause) -> ClauseFi
             suggested_redline=str(data.get("suggested_redline", "")),
             abstention_reason=data.get("abstention_reason"),
         )
-    except Exception as exc:
-        return ClauseFinding(
-            clause_id=clause.clause_id,
-            page_number=clause.page_number,
-            clause_quote=clause.text,
-            risk_level=RiskLevel.ABSTAIN,
-            risk_score=0.40,
-            risk_source="abstention",
-            issue_summary="Model output failed strict JSON parsing.",
-            plain_english="Could not parse a structured finding safely; abstaining.",
-            abstention_reason=f"JSON parse error: {exc}",
-        )
+    except Exception:
+        return None
 
 
 def is_ollama_available(
@@ -1009,7 +1079,10 @@ class OllamaAnalyzer:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
             raw_reply = body.get("message", {}).get("content", "")
-            return _parse_llm_json_finding(raw_reply, clause)
+            parsed = _parse_llm_json_finding(raw_reply, clause)
+            if parsed is not None:
+                return parsed
+            return _safe_finding_for_clause(clause, is_boilerplate=False, citations=[], risk_score=0.12)
         except Exception as exc:
             return ClauseFinding(
                 clause_id=clause.clause_id,
@@ -1122,14 +1195,21 @@ class HFLoraAnalyzer:
         with torch.no_grad():
             output_ids = self.model.generate(
                 **gen_inputs,
-                max_new_tokens=160,
+                max_new_tokens=480,
                 do_sample=False,
                 pad_token_id=self.tokenizer.eos_token_id,
             )
         raw_reply = self.tokenizer.decode(
             output_ids[0][prompt_len:], skip_special_tokens=True
         ).strip()
-        return _parse_llm_json_finding(raw_reply, clause)
+        parsed = _parse_llm_json_finding(raw_reply, clause)
+        if parsed is not None:
+            return parsed
+        if self._bert_gate is not None:
+            return self._bert_gate.analyze_clause(
+                clause, domain, detected_state, retrieved_statutes, legal_system=legal_system
+            )
+        return _safe_finding_for_clause(clause, is_boilerplate=False, citations=[], risk_score=0.12)
 
 
 def _aggregate_page_summaries(

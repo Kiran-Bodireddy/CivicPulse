@@ -12,10 +12,11 @@ from civicpulse.auditor import (
     HFLoraAnalyzer,
     InLegalBERTAnalyzer,
     OllamaAnalyzer,
+    _parse_llm_json_finding,
     is_ollama_available,
 )
 from civicpulse.pdf_highlighter import annotate_pdf_risks, render_pdf_pages_png
-from civicpulse.schemas import ClauseFinding, RiskLevel
+from civicpulse.schemas import AgreementClause, ClauseFinding, RiskLevel
 from civicpulse.training.inlegalbert_trainer import DEFAULT_CPU_MODEL_DIR
 from civicpulse.ui import (
     _THEMES,
@@ -295,3 +296,113 @@ def test_theme_palettes_and_heading_copy() -> None:
         assert "cp-bento-shell" in css
         assert "cpSpin" in css
         assert "folio edition" not in css.lower()
+
+
+def test_karnataka_rental_clauses_and_section_header_filtering() -> None:
+    pages = [
+        (
+            "GOVERNMENT OF KARNATAKA • E-STAMP CERTIFICATE NO. IN-KA48920174562901U • BENGALURU URBAN\n"
+            "RESIDENTIAL RENTAL AGREEMENT\n"
+            "This Deed of Residential Lease (\"Agreement\") is made and executed at Bengaluru, Karnataka on this 14th day of November, 2026.\n\n"
+            "1. CONTRACTING PARTIES AND SCHEDULED PREMISES\n"
+            "1.1 Lessor and Lessee. This Agreement is entered into between Shri Raghavendra Murthy AND Ms. Ananya Deshmukh.\n\n"
+            "1.2 Description of Demised Premises. Flat No. B-402, HSR Layout Sector 2, Bengaluru - 560102, Karnataka. "
+            "Monthly Rent Rs. 38,000/-. Interest-Free Security Deposit Rs. 3,80,000/- (10 Months' Rent)."
+        ),
+        (
+            "2. TENURE, LOCK-IN PERIOD, ESCALATION, AND RENEWAL\n"
+            "2.2 Mutual Lock-In Period and Pre-Closure Liquidated Damages. The initial twenty-four (24) months of this Agreement "
+            "shall constitute a mandatory lock-in period for the Lessee. Should the Lessee vacate or seek termination prior to "
+            "completing twenty-four (24) months, the Lessee shall forfeit the entire Security Deposit of Rs. 3,80,000/- AND remain "
+            "liable to pay liquidated damages equal to six (6) months' gross rent (Rs. 2,28,000/-), whereas the Lessor may terminate "
+            "this Agreement at any time during the lock-in period upon giving thirty (30) days' notice without penalty.\n\n"
+            "2.3 Annual Rent Escalation and Deemed Renewal. If the Lessee fails to serve written notice of vacation at least ninety (90) "
+            "days prior to expiry, the tenancy shall automatically stand renewed for a further locked-in period of twenty-four (24) months "
+            "with a fifteen percent (15%) step-up in Monthly Rent.\n\n"
+            "3.2 Delayed Payment Compensation and Interest. Any delay in payment beyond the 7th day shall attract a daily delayed-payment "
+            "fee of Rs. 750/- per day plus compound interest at twenty-four percent (24%) per annum.\n\n"
+            "3.3 Order of Appropriation of Remittances. The Lessor shall be entitled to appropriate every sum received first toward accrued "
+            "compound interest, daily delay fees, painting deductions, and disputed repair bills, and only the residual balance toward the Monthly Rent."
+        ),
+        (
+            "4.2 Mandatory Refurbishment Deduction and Deferred Refund. Upon vacation, the Lessor shall be entitled to retain an automatic, "
+            "non-itemized refurbishment and deep-cleaning deduction equal to two (2) months' prevailing rent regardless of the physical "
+            "condition of the flat. The remaining balance of the Security Deposit shall be refunded within ninety (90) days after the Lessor "
+            "successfully inducts a replacement tenant."
+        ),
+        (
+            "6.2 Comprehensive Assumption of Structural and Latent Repairs. After the first fifteen (15) days of occupancy, the Lessee shall "
+            "bear 100% of the cost of all repairs, replacements, and civil works including concealed plumbing pipelines, terrace waterproofing "
+            "failure, electrical distribution boards, and structural cracks even if arising from ordinary wear and tear.\n\n"
+            "7.1 Inspection, Marketing Access, and Smart-Lock Override. The Lessor may enter the Scheduled Premises at any time between 7:00 AM "
+            "and 10:00 PM on any day without prior notice. The Lessee shall provide master override keys and admin PIN access to the smart lock "
+            "and shall not activate any internal privacy deadbolt.\n\n"
+            "8.2 Indemnification and Exclusion of Lessor Liability. The Lessee shall indemnify and hold harmless the Lessor from all claims, "
+            "expressly including bodily injury or property loss caused by structural collapse or the gross negligence and willful default of the "
+            "Lessor, and waives any right to withhold or abate rent."
+        ),
+        (
+            "9.2 Summary Termination, Amenity Disconnection, and Possession Re-Entry. Notwithstanding the Transfer of Property Act, 1882, the "
+            "Lessor may terminate by 48-hour WhatsApp notice, request utility disconnection, deactivate lift access, change the smart-lock passcode, "
+            "and remove belongings without approaching a Civil Court.\n\n"
+            "10.1 Unilateral Sole Arbitrator Appointment and Cost Shifting. Any dispute shall be referred to a Sole Arbitrator unilaterally "
+            "nominated by the Lessor under the Arbitration and Conciliation Act, 1996. Notwithstanding the outcome, the Lessee shall bear 100% "
+            "of the arbitrator's fees and the Lessor's advocate fees, while the Lessor retains the right to institute summary eviction suits in City Civil Court."
+        ),
+        (
+            "LESSOR (OWNER)\n"
+            "LESSEE (TENANT)\n"
+            "Signature of Lessor\n"
+            "Name: Shri Raghavendra Murthy\n"
+            "Witness 1: Srikanth Hegde, JP Nagar, Bengaluru\n"
+            "Signature of Lessee\n"
+            "Name: Ms. Ananya Deshmukh\n"
+            "Witness 2: Priya Kulkarni, Indiranagar, Bengaluru\n"
+            "Page 6 of 6"
+        ),
+    ]
+
+    auditor = AgreementAuditor()
+    report = auditor.audit_text("\n\n".join(pages), pages=pages)
+    findings_by_id = {f.clause_id: f for f in report.findings}
+
+    # Bare ALL-CAPS section headers ("1. CONTRACTING PARTIES...", "2. TENURE...") are skipped
+    assert "C1" not in findings_by_id
+    assert "C2" not in findings_by_id
+
+    for high_id in ("C2.2", "C2.3", "C3.2", "C3.3", "C4.2", "C6.2", "C7.1", "C8.2", "C9.2", "C10.1"):
+        assert high_id in findings_by_id, f"Missing expected clause {high_id}"
+        assert findings_by_id[high_id].risk_level == RiskLevel.HIGH, (
+            f"Expected {high_id} to be HIGH, got {findings_by_id[high_id]}"
+        )
+
+    assert findings_by_id["C1.2"].risk_level == RiskLevel.ABSTAIN
+    assert findings_by_id["P1.0"].risk_level == RiskLevel.SAFE
+    assert findings_by_id["P1.0"].risk_source == "boilerplate"
+    assert findings_by_id["P6.1"].risk_level == RiskLevel.SAFE
+    assert findings_by_id["P6.1"].risk_source == "boilerplate"
+
+
+def test_parse_llm_json_finding_handles_truncation() -> None:
+    clause = AgreementClause(
+        clause_id="C2.1",
+        heading="2.1 Residential Purpose",
+        text="2.1 The tenancy shall be strictly for private residential accommodation.",
+        page_number=2,
+    )
+    truncated_before_risk = (
+        '{"clause_quote": "2.1 The tenancy shall be strictly for private residential '
+        'accommodation and not for any commercial'
+    )
+    assert _parse_llm_json_finding(truncated_before_risk, clause) is None
+
+    truncated_after_risk = (
+        '{"risk_level": "HIGH", "risk_score": 0.91, "issue_summary": "Unfair lock-in", '
+        '"plain_english": "Asymmetric lock-in penalty.'
+    )
+    parsed = _parse_llm_json_finding(truncated_after_risk, clause)
+    assert parsed is not None
+    assert parsed.risk_level == RiskLevel.HIGH
+    assert parsed.risk_score >= 0.80
+    assert "Unfair lock-in" in parsed.issue_summary
+    assert parsed.page_number == 2

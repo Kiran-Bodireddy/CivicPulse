@@ -6,7 +6,10 @@ import html
 import os
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
+from typing import Callable, TypeVar
 
 import streamlit as st
 
@@ -1411,7 +1414,7 @@ def _collect_system_telemetry(analyzer: object | None = None) -> dict[str, objec
     }
 
 
-def _build_telemetry_html(stats: dict[str, object]) -> str:
+def _build_telemetry_html(stats: dict[str, object], status_badge: str = "LIVE") -> str:
     """Render compact Neo-Brutalist CPU/RAM/GPU telemetry HTML without blank lines."""
     cpu_pct = stats.get("cpu_pct")
     ram_pct = stats.get("ram_pct")
@@ -1443,7 +1446,7 @@ def _build_telemetry_html(stats: dict[str, object]) -> str:
 
     return (
         '<div class="cp-sys-panel">'
-        '<div class="cp-sys-head"><span>Compute Monitor</span><span>LIVE</span></div>'
+        f'<div class="cp-sys-head"><span>Compute Monitor</span><span>{html.escape(status_badge)}</span></div>'
         '<div class="cp-sys-row">'
         f'<div class="cp-sys-label"><span>CPU</span><span>{html.escape(cpu_label)}</span></div>'
         f'<div class="cp-sys-bar"><div class="cp-sys-fill" style="width:{cpu_w:.1f}%;background:#ef5533;"></div></div>'
@@ -1457,6 +1460,50 @@ def _build_telemetry_html(stats: dict[str, object]) -> str:
         f'<div class="cp-sys-sub">{html.escape(pipeline_note)}</div>'
         '</div>'
     )
+
+
+_T = TypeVar("_T")
+
+
+def _run_audit_with_live_telemetry(
+    analyzer: object | None,
+    fn: Callable[[], _T],
+    telemetry_slot: object | None = None,
+    show_telemetry: bool = False,
+) -> _T:
+    """Run an audit in a worker thread while streaming live CPU/GPU stats into telemetry_slot."""
+    outcome: dict[str, object] = {}
+
+    def _worker() -> None:
+        try:
+            outcome["result"] = fn()
+        except BaseException as exc:  # pragma: no cover - propagated on main thread
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    started = time.monotonic()
+    worker.start()
+
+    while worker.is_alive():
+        if show_telemetry and telemetry_slot is not None:
+            elapsed = time.monotonic() - started
+            stats = _collect_system_telemetry(analyzer)
+            telemetry_slot.markdown(
+                _build_telemetry_html(stats, status_badge=f"AUDITING {elapsed:.0f}s"),
+                unsafe_allow_html=True,
+            )
+        worker.join(timeout=0.55)
+
+    if "error" in outcome:
+        raise outcome["error"]  # type: ignore[misc]
+    return outcome["result"]  # type: ignore[return-value]
+
+
+@st.fragment(run_every=2)
+def _render_idle_telemetry_fragment(analyzer: object | None) -> None:
+    """Auto-refresh live CPU and GPU usage every 2 seconds while idle."""
+    stats = _collect_system_telemetry(analyzer)
+    st.markdown(_build_telemetry_html(stats, status_badge="LIVE"), unsafe_allow_html=True)
 
 
 def main() -> None:
@@ -1552,6 +1599,12 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
+    dock = st.container(key="sys_monitor_dock")
+    with dock:
+        idle_dock_slot = st.container()
+        telemetry_live_slot = st.empty()
+        show_sys = st.toggle("CPU / GPU", key="show_sys_monitor")
+
     tab_audit, tab_statutes = st.tabs(["Audit Workspace", "Statute Corpus"])
 
     with tab_audit:
@@ -1582,11 +1635,16 @@ def main() -> None:
                 if run_upload and uploaded is not None:
                     raw_bytes = uploaded.getvalue()
                     with st.spinner("Auditing clauses..."):
-                        st.session_state["last_report"] = auditor.audit_bytes(
-                            data=raw_bytes,
-                            filename=uploaded.name,
-                            domain_override=domain_val,
-                            state_override=state_val,
+                        st.session_state["last_report"] = _run_audit_with_live_telemetry(
+                            auditor.analyzer,
+                            lambda: auditor.audit_bytes(
+                                data=raw_bytes,
+                                filename=uploaded.name,
+                                domain_override=domain_val,
+                                state_override=state_val,
+                            ),
+                            telemetry_slot=telemetry_live_slot,
+                            show_telemetry=show_sys,
                         )
                         st.session_state["uploaded_pdf_bytes"] = (
                             raw_bytes if uploaded.name.lower().endswith(".pdf") else None
@@ -1599,9 +1657,15 @@ def main() -> None:
                     if not pasted.strip():
                         st.warning("Paste at least one clause first.")
                     else:
-                        st.session_state["last_report"] = auditor.audit_text(
-                            pasted, domain_override=domain_val, state_override=state_val
-                        )
+                        with st.spinner("Auditing clauses..."):
+                            st.session_state["last_report"] = _run_audit_with_live_telemetry(
+                                auditor.analyzer,
+                                lambda: auditor.audit_text(
+                                    pasted, domain_override=domain_val, state_override=state_val
+                                ),
+                                telemetry_slot=telemetry_live_slot,
+                                show_telemetry=show_sys,
+                            )
                         st.session_state["uploaded_pdf_bytes"] = None
                         st.rerun()
 
@@ -1617,9 +1681,15 @@ def main() -> None:
                 with col_s2:
                     run_sample = st.button("Audit Sample", type="primary", use_container_width=True)
                 if run_sample:
-                    st.session_state["last_report"] = auditor.audit_file(
-                        sample_path, domain_override=domain_val, state_override=state_val
-                    )
+                    with st.spinner("Auditing clauses..."):
+                        st.session_state["last_report"] = _run_audit_with_live_telemetry(
+                            auditor.analyzer,
+                            lambda: auditor.audit_file(
+                                sample_path, domain_override=domain_val, state_override=state_val
+                            ),
+                            telemetry_slot=telemetry_live_slot,
+                            show_telemetry=show_sys,
+                        )
                     st.session_state["uploaded_pdf_bytes"] = None
                     st.rerun()
 
@@ -1651,13 +1721,9 @@ def main() -> None:
                     unsafe_allow_html=True,
                 )
 
-    with st.container(key="sys_monitor_dock"):
-        if st.session_state.get("show_sys_monitor", False):
-            stats = _collect_system_telemetry(auditor.analyzer)
-            st.markdown(_build_telemetry_html(stats), unsafe_allow_html=True)
-            if st.button("Refresh Usage", key="refresh_sys_stats", use_container_width=True):
-                st.rerun()
-        st.toggle("CPU / GPU", key="show_sys_monitor")
+    if show_sys:
+        with idle_dock_slot:
+            _render_idle_telemetry_fragment(auditor.analyzer)
 
 
 if __name__ == "__main__":

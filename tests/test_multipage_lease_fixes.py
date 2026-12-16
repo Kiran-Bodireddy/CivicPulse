@@ -27,6 +27,7 @@ from civicpulse.ui import (
     _build_theme_css,
     _collect_system_telemetry,
     _format_markdown_brief,
+    _run_audit_with_live_telemetry,
 )
 
 
@@ -418,8 +419,30 @@ def test_bottom_right_telemetry_toggle_and_css() -> None:
 
     stats = _collect_system_telemetry(AgreementAuditor().analyzer)
     assert "pipeline_note" in stats
-    markup = _build_telemetry_html(stats)
+    markup = _build_telemetry_html(stats, status_badge="AUDITING 2s")
     assert "\n\n" not in markup
     assert "Compute Monitor" in markup
+    assert "AUDITING 2s" in markup
     assert "CPU" in markup
     assert "GPU" in markup
+
+    captured: list[str] = []
+
+    class _DummySlot:
+        def markdown(self, body: str, unsafe_allow_html: bool = False) -> None:
+            captured.append(body)
+
+    def _slow_job() -> str:
+        import time
+
+        time.sleep(0.25)
+        return "done"
+
+    res = _run_audit_with_live_telemetry(
+        AgreementAuditor().analyzer,
+        _slow_job,
+        telemetry_slot=_DummySlot(),
+        show_telemetry=True,
+    )
+    assert res == "done"
+    assert captured and "AUDITING" in captured[0]

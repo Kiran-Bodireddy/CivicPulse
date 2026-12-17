@@ -16,11 +16,10 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, Dataset
 from transformers import AutoModel, AutoTokenizer
 
-from civicpulse.config import PROJECT_ROOT, TRAINING_DIR
+from civicpulse.config import DEFAULT_CPU_MODEL_DIR, PROJECT_ROOT, TRAINING_DIR
 from civicpulse.training.dataset_builder import build_datasets
 
 INLEGALBERT_ID = "law-ai/InLegalBERT"
-DEFAULT_CPU_MODEL_DIR = PROJECT_ROOT / "models" / "inlegalbert-indian-auditor"
 RISK_LABELS = ("HIGH", "SAFE", "ABSTAIN")
 
 

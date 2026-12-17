@@ -596,3 +596,23 @@ def test_hflora_avoids_meta_tensor_dispatch(monkeypatch: pytest.MonkeyPatch) -> 
     assert calls["tied"] is True
     assert calls["moved_to"] == "cuda:0"
     assert calls["eval"] is True
+
+
+def test_render_blueprint_and_no_eager_torch_imports() -> None:
+    import subprocess
+    import sys
+    from civicpulse.config import PROJECT_ROOT
+
+    render_yaml = (PROJECT_ROOT / "render.yaml").read_text(encoding="utf-8")
+    assert "civicpulse-auditor" in render_yaml
+    assert "streamlit run src/civicpulse/ui.py" in render_yaml
+    assert "/_stcore/health" in render_yaml
+
+    probe = (
+        "import sys, civicpulse.ui, civicpulse.app_api; "
+        "assert 'torch' not in sys.modules; "
+        "assert 'transformers' not in sys.modules; "
+        "assert 'peft' not in sys.modules"
+    )
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr

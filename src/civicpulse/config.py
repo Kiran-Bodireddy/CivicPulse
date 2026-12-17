@@ -7,6 +7,7 @@ DATA_DIR = PROJECT_ROOT / "data"
 RAW_STATUTES_DIR = DATA_DIR / "raw_statutes"
 STATUTES_JSONL = DATA_DIR / "statutes" / "indian_statutes.jsonl"
 TRAINING_DIR = DATA_DIR / "training"
+DEFAULT_CPU_MODEL_DIR = PROJECT_ROOT / "models" / "inlegalbert-indian-auditor"
 
 SUPPORTED_DOMAINS = ("rental", "employment", "general")
 

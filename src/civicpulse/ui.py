@@ -20,11 +20,10 @@ from civicpulse.auditor import (
     OllamaAnalyzer,
     is_ollama_available,
 )
-from civicpulse.config import PROJECT_ROOT
+from civicpulse.config import DEFAULT_CPU_MODEL_DIR, PROJECT_ROOT
 from civicpulse.pdf_highlighter import annotate_pdf_risks, render_pdf_pages_png
 from civicpulse.rag.loader import SUPPORTED_EXTENSIONS
 from civicpulse.schemas import AuditReport, ChatTurn, ClauseFinding, RiskLevel
-from civicpulse.training.inlegalbert_trainer import DEFAULT_CPU_MODEL_DIR
 
 st.set_page_config(
     page_title="CivicPulse | Agreement Auditor",
@@ -1603,12 +1602,20 @@ def main() -> None:
             backend_choices.append("Fine-Tuned InLegalBERT (Local CPU)")
         if ollama_ready:
             backend_choices.append("CivicPulse-Qwen (Ollama Quantized)")
-        backend_choices.extend(
-            [
-                "Qwen2.5-3B LoRA Adapter (Colab / Kaggle)",
-                "RuleAssistedAnalyzer (Baseline)",
-            ]
-        )
+        if default_lora.exists():
+            backend_choices.extend(
+                [
+                    "Qwen2.5-3B LoRA Adapter (Colab / Kaggle)",
+                    "RuleAssistedAnalyzer (Baseline)",
+                ]
+            )
+        else:
+            backend_choices.extend(
+                [
+                    "RuleAssistedAnalyzer (Baseline)",
+                    "Qwen2.5-3B LoRA Adapter (Colab / Kaggle)",
+                ]
+            )
 
         st.markdown(
             """

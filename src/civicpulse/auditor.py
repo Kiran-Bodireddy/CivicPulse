@@ -15,6 +15,7 @@ from typing import Protocol
 
 from civicpulse.config import (
     BASE_MODEL_ID,
+    DEFAULT_CPU_MODEL_DIR,
     LEGACY_RENT_STATES,
     LEGAL_DISCLAIMER,
     MTA_ADOPTED_STATES,
@@ -1016,8 +1017,6 @@ class OllamaAnalyzer:
         fast_hybrid: bool = True,
         timeout: float = 90.0,
     ) -> None:
-        from civicpulse.training.inlegalbert_trainer import DEFAULT_CPU_MODEL_DIR
-
         self.model_name = model_name
         self.base_url = base_url.rstrip("/")
         self.fast_hybrid = fast_hybrid
@@ -1167,7 +1166,6 @@ class HFLoraAnalyzer:
         fast_hybrid: bool = True,
     ) -> None:
         os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
-        from civicpulse.training.inlegalbert_trainer import DEFAULT_CPU_MODEL_DIR
 
         self.adapter_path = adapter_path
         self.base_model_id = base_model_id

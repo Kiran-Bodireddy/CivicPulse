@@ -16,9 +16,9 @@ from civicpulse.auditor import (
     OllamaAnalyzer,
     is_ollama_available,
 )
+from civicpulse.config import DEFAULT_CPU_MODEL_DIR
 from civicpulse.rag.loader import SUPPORTED_EXTENSIONS
 from civicpulse.schemas import AuditReport, ChatResponse, ChatTurn, StatuteSection
-from civicpulse.training.inlegalbert_trainer import DEFAULT_CPU_MODEL_DIR
 
 app = FastAPI(
     title="CivicPulse — Indian Agreement Auditor API",

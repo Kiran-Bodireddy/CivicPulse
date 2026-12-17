@@ -73,3 +73,19 @@ def test_statutes_search_endpoint() -> None:
     hits = resp.json()
     assert len(hits) >= 1
     assert any(h["act"] == "Indian Contract Act, 1872" and h["section"] == "27" for h in hits)
+
+
+def test_chat_endpoint_with_agreement_and_statutes() -> None:
+    resp = client.post(
+        "/chat",
+        json={
+            "question": "Explain clause 1 and whether a post-termination non-compete is enforceable.",
+            "agreement_text": "1. Non-Compete: Employee shall not join any competitor for 12 months.",
+            "domain": "employment",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["grounded"] is True
+    assert "C1" in body["matched_clauses"]
+    assert any(c["act"] == "Indian Contract Act, 1872" and c["section"] == "27" for c in body["citations"])

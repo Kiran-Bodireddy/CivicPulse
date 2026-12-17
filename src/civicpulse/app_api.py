@@ -14,9 +14,10 @@ from civicpulse.auditor import (
     HFLoraAnalyzer,
     InLegalBERTAnalyzer,
     OllamaAnalyzer,
+    is_ollama_available,
 )
 from civicpulse.rag.loader import SUPPORTED_EXTENSIONS
-from civicpulse.schemas import AuditReport, StatuteSection
+from civicpulse.schemas import AuditReport, ChatResponse, ChatTurn, StatuteSection
 from civicpulse.training.inlegalbert_trainer import DEFAULT_CPU_MODEL_DIR
 
 app = FastAPI(
@@ -45,8 +46,23 @@ class StatuteSearchRequest(BaseModel):
     top_k: int = 5
 
 
+class ChatRequest(BaseModel):
+    question: str
+    history: list[ChatTurn] = []
+    domain: str | None = None
+    state: str | None = None
+    agreement_text: str | None = None
+    top_k_statutes: int = 4
+
+
 @lru_cache(maxsize=1)
 def get_auditor() -> AgreementAuditor:
+    chat_llm: OllamaAnalyzer | None = None
+    if is_ollama_available(model_name="qwen2.5:3b"):
+        chat_llm = OllamaAnalyzer(model_name="qwen2.5:3b", fast_hybrid=False)
+    elif is_ollama_available(model_name="civicpulse-qwen"):
+        chat_llm = OllamaAnalyzer(model_name="civicpulse-qwen", fast_hybrid=False)
+
     ollama_model = os.environ.get("CIVICPULSE_OLLAMA_MODEL")
     if ollama_model:
         return AgreementAuditor(analyzer=OllamaAnalyzer(model_name=ollama_model))
@@ -54,8 +70,8 @@ def get_auditor() -> AgreementAuditor:
     if adapter:
         return AgreementAuditor(analyzer=HFLoraAnalyzer(adapter))
     if DEFAULT_CPU_MODEL_DIR.exists():
-        return AgreementAuditor(analyzer=InLegalBERTAnalyzer(DEFAULT_CPU_MODEL_DIR))
-    return AgreementAuditor()
+        return AgreementAuditor(analyzer=InLegalBERTAnalyzer(DEFAULT_CPU_MODEL_DIR), chat_analyzer=chat_llm)
+    return AgreementAuditor(chat_analyzer=chat_llm)
 
 
 @app.get("/health")
@@ -114,4 +130,28 @@ def search_statutes(req: StatuteSearchRequest) -> list[StatuteSection]:
         domain=req.domain,
         detected_state=req.state,
         top_k=req.top_k,
+    )
+
+
+@app.post("/chat", response_model=ChatResponse)
+def chat_endpoint(req: ChatRequest) -> ChatResponse:
+    if not req.question.strip():
+        raise HTTPException(status_code=400, detail="Question cannot be empty.")
+    auditor = get_auditor()
+    report = (
+        auditor.audit_text(
+            agreement_text=req.agreement_text,
+            domain_override=req.domain,
+            state_override=req.state,
+        )
+        if req.agreement_text and req.agreement_text.strip()
+        else None
+    )
+    return auditor.chat(
+        question=req.question,
+        report=report,
+        history=req.history,
+        domain_override=req.domain,
+        state_override=req.state,
+        top_k_statutes=req.top_k_statutes,
     )

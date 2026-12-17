@@ -33,6 +33,8 @@ from civicpulse.rag.retriever import StatuteRetriever
 from civicpulse.schemas import (
     AgreementClause,
     AuditReport,
+    ChatResponse,
+    ChatTurn,
     CitationRef,
     ClauseFinding,
     PageAuditSummary,
@@ -1019,6 +1021,7 @@ class OllamaAnalyzer:
         self.base_url = base_url.rstrip("/")
         self.fast_hybrid = fast_hybrid
         self.timeout = timeout
+        self._resolved_chat_model: str | None = None
         self._bert_gate: InLegalBERTAnalyzer | None = (
             InLegalBERTAnalyzer(DEFAULT_CPU_MODEL_DIR)
             if fast_hybrid and (DEFAULT_CPU_MODEL_DIR / "model_state.pt").exists()
@@ -1095,6 +1098,57 @@ class OllamaAnalyzer:
                 plain_english="Could not reach local Ollama backend; abstaining safely.",
                 abstention_reason=f"Ollama error: {exc}",
             )
+
+    def _pick_chat_model(self) -> str:
+        """Prefer conversational Qwen2.5-3B-Instruct for free-form RAG prose when installed."""
+        if self._resolved_chat_model:
+            return self._resolved_chat_model
+        if self.model_name.startswith("civicpulse-qwen") and is_ollama_available(
+            base_url=self.base_url, model_name="qwen2.5:3b"
+        ):
+            self._resolved_chat_model = "qwen2.5:3b"
+        else:
+            self._resolved_chat_model = self.model_name
+        return self._resolved_chat_model
+
+    def chat_reply(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> str | None:
+        """Generate a conversational legal-aid reply via local Ollama chat endpoint."""
+        msgs: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        for turn in (history or [])[-6:]:
+            role = turn.get("role", "user")
+            content = str(turn.get("content", "")).strip()
+            if role in ("user", "assistant") and content:
+                msgs.append({"role": role, "content": content[:800]})
+        msgs.append({"role": "user", "content": user_prompt})
+        payload = json.dumps({
+            "model": self._pick_chat_model(),
+            "messages": msgs,
+            "stream": False,
+            "keep_alive": "10m",
+            "options": {
+                "temperature": 0.1,
+                "num_predict": 380,
+                "num_ctx": 2048,
+                "num_thread": 8,
+            },
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}/api/chat",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            text = str(body.get("message", {}).get("content", "")).strip()
+            return text or None
+        except Exception:
+            return None
 
 
 class HFLoraAnalyzer:
@@ -1211,6 +1265,48 @@ class HFLoraAnalyzer:
             )
         return _safe_finding_for_clause(clause, is_boilerplate=False, citations=[], risk_score=0.12)
 
+    def chat_reply(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> str | None:
+        """Generate a grounded conversational legal-aid answer using Qwen2.5-3B + LoRA."""
+        import torch
+
+        self._ensure_model_loaded()
+        assert self.tokenizer is not None and self.model is not None
+
+        msgs: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        for turn in (history or [])[-6:]:
+            role = turn.get("role", "user")
+            content = str(turn.get("content", "")).strip()
+            if role in ("user", "assistant") and content:
+                msgs.append({"role": role, "content": content[:800]})
+        msgs.append({"role": "user", "content": user_prompt})
+
+        encoded = self.tokenizer.apply_chat_template(
+            msgs, tokenize=True, add_generation_prompt=True, return_tensors="pt"
+        )
+        if isinstance(encoded, torch.Tensor):
+            gen_inputs = {"input_ids": encoded.to(self.model.device)}
+        else:
+            encoded = encoded.to(self.model.device)
+            gen_inputs = dict(encoded)
+        prompt_len = gen_inputs["input_ids"].shape[-1]
+
+        with torch.no_grad():
+            output_ids = self.model.generate(
+                **gen_inputs,
+                max_new_tokens=360,
+                do_sample=False,
+                pad_token_id=self.tokenizer.eos_token_id,
+            )
+        text = self.tokenizer.decode(
+            output_ids[0][prompt_len:], skip_special_tokens=True
+        ).strip()
+        return text or None
+
 
 def _aggregate_page_summaries(
     findings: list[ClauseFinding],
@@ -1262,6 +1358,198 @@ def _aggregate_page_summaries(
     return summaries
 
 
+_CHAT_SYSTEM_PROMPT = (
+    "You are CivicPulse Legal Assistant, a domain-specific Indian Legal-Aid chatbot strictly for Indian rental agreements, "
+    "Indian employment contracts, and the retrieved statutes and clauses below. "
+    "Answer naturally in helpful plain English, using ONLY facts explicitly grounded in the Uploaded Agreement Clauses "
+    "and Retrieved Indian Statutes provided below. Rules: "
+    "(1) Cite ONLY Act names and Section numbers that appear verbatim in Retrieved Indian Statutes or the clause text—NEVER "
+    "invent sections, pull in external laws, or cite foreign law. "
+    "(2) NEVER cite the Model Tenancy Act, 2021 as governing law if Detected State is a legacy rent-control state "
+    "(Maharashtra, Karnataka, Delhi, West Bengal, Gujarat, Telangana). "
+    "(3) ONLY discuss Indian rental/employment contracts and the uploaded agreement; refuse off-topic requests. "
+    "(4) If the retrieved context does not support an answer, state that it is not covered in CivicPulse's statutes or agreement. "
+    "(5) Keep answers clear, concise, and free of emojis."
+)
+
+
+_OUT_OF_SCOPE_LEGAL_RE = re.compile(
+    r"\b(gst|cgst|sgst|igst|income\s+tax|itr|tds\s+slab|crypto|bitcoin|divorce|custody|alimony|"
+    r"passport|visa|traffic\s+challan|murder|theft|robbery|bail|fir|dowry|patent|trademark|election)\b",
+    re.IGNORECASE,
+)
+
+_LEGAL_CHAT_TERMS_RE = re.compile(
+    r"\b("
+    r"clauses?|contracts?|agreements?|deeds?|leases?|rent(?:al|ing|ed)?|tenanc(?:y|ies)|tenants?|lessees?|landlords?|lessors?|"
+    r"deposits?|refunds?|deductions?|lock[\s-]?ins?|escalat|renewals?|evict|notices?|cure|terminat|resign|"
+    r"employ(?:ee|ees|er|ers|ment)?|salary|salaries|wages|overtime|probation|bonds?|gratuity|severance|retrench|"
+    r"non[\s-]?competes?|restraint of trade|ndas?|confidential|intellectual property|"
+    r"arbitrat|jurisdiction|courts?|suits?|indemn|liability|waivers?|negligence|habitability|"
+    r"repairs?|structural|maintenance|utilit(?:y|ies)|water|electricity|smart[\s-]?locks?|"
+    r"inspections?|entry|privacy|sub[\s-]?let|guests?|pets?|late fees?|interest|waterfall|appropriation|"
+    r"stamp duty|registration|section\s+\d+|sections?|statutes?|contract act|transfer of property|model tenancy|"
+    r"rent control|rent act|consumer protection|arbitration act|counter[\s-]?proposals?|redlines?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+_FOREIGN_OR_HALLUCINATION_RE = re.compile(
+    r"\b(california\s+business|civil\s+code\s+of\s+california|fair\s+housing\s+act|gdpr|"
+    r"delaware|united\s+kingdom|uk\s+housing\s+act|us\s+common\s+law|state\s+of\s+new\s+york)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_explicit_clause_refs(question: str) -> set[str]:
+    """Extract explicit clause references like 'C2.2' or 'Clause 9.2' from a user query."""
+    refs: set[str] = set()
+    for m in re.finditer(r"\b([cp]\d+(?:\.\d+)?)\b", question, re.IGNORECASE):
+        refs.add(m.group(1).upper())
+    for m in re.finditer(r"\bclause\s+([cp]?\d+(?:\.\d+)?)\b", question, re.IGNORECASE):
+        raw = m.group(1).upper()
+        refs.add(raw if raw[0] in ("C", "P") else f"C{raw}")
+    return refs
+
+
+def _verify_chat_grounding(
+    answer: str,
+    statutes: list[StatuteSection],
+    matched_findings: list[ClauseFinding],
+    report: AuditReport | None,
+    detected_state: str | None,
+) -> bool:
+    """Reject LLM prose if it fabricates sections, clause IDs, foreign law, or blocked MTA."""
+    if not answer.strip():
+        return False
+    if _FOREIGN_OR_HALLUCINATION_RE.search(answer):
+        return False
+
+    allowed_sections = {s.section.lower() for s in statutes}
+    for f in matched_findings:
+        for cit in f.citations:
+            if cit.verified:
+                allowed_sections.add(cit.section.lower())
+        for sec_m in re.finditer(
+            r"\b(?:section|sec\.?)\s*(\d+(?:\([a-z0-9]+\))?)\b",
+            f"{f.clause_quote} {f.issue_summary} {f.plain_english}",
+            re.IGNORECASE,
+        ):
+            allowed_sections.add(sec_m.group(1).lower())
+
+    for m in re.finditer(r"\b(?:section|sec\.?)\s*(\d+(?:\([a-z0-9]+\))?)\b", answer, re.IGNORECASE):
+        sec_ref = m.group(1).lower()
+        base_num = sec_ref.split("(")[0]
+        if not any(sec_ref == a or a.startswith(base_num) for a in allowed_sections):
+            return False
+
+    if detected_state and detected_state.lower() in LEGACY_RENT_STATES:
+        if "model tenancy" in answer.lower():
+            mta_allowed = any(s.act == "Model Tenancy Act, 2021" for s in statutes)
+            if not mta_allowed and not re.search(
+                r"(?:not|rather\s+than|instead\s+of|does\s+not\s+apply|not\s+adopted)[^.\n]{0,60}model\s+tenancy",
+                answer,
+                re.IGNORECASE,
+            ):
+                return False
+
+    if report is not None and report.findings:
+        valid_ids = {f.clause_id.upper() for f in report.findings}
+        for cid_m in re.finditer(r"\b([CP]\d+(?:\.\d+)?)\b", answer):
+            if cid_m.group(1).upper() not in valid_ids:
+                return False
+        for cl_m in re.finditer(r"\bclause\s+(\d+(?:\.\d+)?)\b", answer, re.IGNORECASE):
+            cand = f"C{cl_m.group(1)}"
+            alt = f"P{cl_m.group(1)}"
+            if cand.upper() not in valid_ids and alt.upper() not in valid_ids:
+                return False
+
+    return True
+
+
+def _retrieve_matching_findings(
+    question: str,
+    report: AuditReport | None,
+    top_k: int = 3,
+) -> list[ClauseFinding]:
+    """Select the audited agreement clauses most relevant to a user chat question."""
+    if report is None or not report.findings:
+        return []
+
+    q_lower = question.lower()
+    explicit_refs = set(
+        m.upper()
+        for m in re.findall(r"\b(?:clause\s*)?([cp]?\d+(?:\.\d+)?)\b", q_lower)
+    )
+    q_tokens = set(re.findall(r"[a-z0-9]{2,}", q_lower)) - {
+        "what", "does", "clause", "mean", "about", "this", "that", "with",
+        "from", "under", "indian", "law", "legal", "risk", "safe", "can",
+    }
+
+    wants_risk_summary = any(
+        kw in q_lower
+        for kw in ("biggest risk", "highest risk", "summary", "summarize", "main risk", "overall", "red flag", "top risk")
+    )
+
+    scored: list[tuple[float, ClauseFinding]] = []
+    for f in report.findings:
+        cid_upper = f.clause_id.upper()
+        cid_num = cid_upper.lstrip("CP")
+        score = 0.0
+        if cid_upper in explicit_refs or cid_num in explicit_refs:
+            score += 5.0
+        haystack = f"{f.clause_id} {f.issue_summary} {f.plain_english} {f.clause_quote} {f.suggested_redline}".lower()
+        f_tokens = set(re.findall(r"[a-z0-9]{2,}", haystack))
+        overlap = len(q_tokens & f_tokens)
+        score += 0.25 * overlap
+        if wants_risk_summary and f.risk_level == RiskLevel.HIGH:
+            score += 2.0 + f.risk_score
+        elif f.risk_level == RiskLevel.HIGH:
+            score += 0.15
+        if score > 0.20:
+            scored.append((score, f))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in scored[:top_k]]
+
+
+def _synthesize_rag_chat_answer(
+    question: str,
+    matched_findings: list[ClauseFinding],
+    statutes: list[StatuteSection],
+    detected_state: str | None,
+) -> str:
+    """Build a deterministic, grounded answer from retrieved clauses and Indian statutes."""
+    lines: list[str] = []
+
+    if matched_findings:
+        lines.append("From the uploaded agreement:")
+        for f in matched_findings[:3]:
+            badge = f.risk_level.value
+            detail = f.plain_english.strip() or f.issue_summary.strip()
+            bullet = f"- **{f.clause_id} ({badge})**: {f.issue_summary} {detail}"
+            if f.suggested_redline and f.risk_level in (RiskLevel.HIGH, RiskLevel.MEDIUM):
+                bullet += f" Recommended counter-proposal: {f.suggested_redline}"
+            lines.append(bullet)
+
+    if detected_state and detected_state.lower() in LEGACY_RENT_STATES:
+        state_act = LEGACY_RENT_STATES[detected_state.lower()]
+        lines.append(
+            f"Jurisdiction note ({detected_state.title()}): governed by the **{state_act}** rather than the Model Tenancy Act, 2021."
+        )
+
+    if statutes:
+        lines.append("Relevant Indian statutory provisions retrieved by RAG:")
+        for sec in statutes[:3]:
+            snippet = sec.text[:260].rstrip()
+            if len(sec.text) > 260:
+                snippet += "..."
+            lines.append(f"- **{sec.act}, Section {sec.section} ({sec.title})**: {snippet}")
+
+    return "\n\n".join(lines)
+
+
 class AgreementAuditor:
     """Orchestrates parsing -> jurisdiction routing -> RAG -> clause analysis -> Layer 4 verification."""
 
@@ -1269,11 +1557,13 @@ class AgreementAuditor:
         self,
         analyzer: ClauseAnalyzer | None = None,
         statutes: list[StatuteSection] | None = None,
+        chat_analyzer: object | None = None,
     ) -> None:
         self.statutes = statutes or load_statutes()
         self.retriever = StatuteRetriever(self.statutes)
         self.verifier = CitationVerifier(self.statutes)
         self.analyzer = analyzer or RuleAssistedAnalyzer()
+        self.chat_analyzer = chat_analyzer
 
     def audit_file(
         self,
@@ -1455,5 +1745,148 @@ class AgreementAuditor:
             findings=verified_findings,
             citation_validity_rate=round(citation_rate, 4),
             quote_grounding_rate=round(quote_rate, 4),
+            disclaimer=LEGAL_DISCLAIMER,
+        )
+
+    def chat(
+        self,
+        question: str,
+        report: AuditReport | None = None,
+        history: list[ChatTurn] | None = None,
+        domain_override: str | None = None,
+        state_override: str | None = None,
+        top_k_statutes: int = 4,
+        top_k_clauses: int = 3,
+    ) -> ChatResponse:
+        """Answer a user question grounded in retrieved Indian statutes and optional audit findings."""
+        q = question.strip()
+        engine_name = type(self.analyzer).__name__.replace("Analyzer", "")
+        if not q:
+            return ChatResponse(
+                answer="Ask a question about Indian rental or employment law, or about any clause in your uploaded agreement.",
+                engine=engine_name,
+                grounded=False,
+                disclaimer=LEGAL_DISCLAIMER,
+            )
+
+        domain = domain_override or (
+            report.agreement_domain if report is not None else detect_agreement_domain(q)
+        )
+        detected_state = state_override or (
+            report.detected_state if report is not None else detect_indian_state(q)
+        )
+        if not state_override and report is not None:
+            explicit_state = detect_indian_state(q)
+            if explicit_state:
+                detected_state = explicit_state
+
+        explicit_refs = _extract_explicit_clause_refs(q)
+        matched_findings = _retrieve_matching_findings(q, report, top_k=top_k_clauses)
+        if explicit_refs and report is not None and report.findings:
+            valid_ids = {f.clause_id.upper() for f in report.findings}
+            if not (explicit_refs & valid_ids):
+                missing_str = ", ".join(sorted(explicit_refs))
+                sample_ids = ", ".join(f.clause_id for f in report.findings[:10])
+                return ChatResponse(
+                    answer=(
+                        f"{missing_str} was not found in the uploaded agreement. "
+                        f"Available audited clauses include: {sample_ids}."
+                    ),
+                    engine=engine_name,
+                    grounded=False,
+                    disclaimer=LEGAL_DISCLAIMER,
+                )
+
+        is_out_of_scope = bool(_OUT_OF_SCOPE_LEGAL_RE.search(q)) and not matched_findings
+        is_topical = (not is_out_of_scope) and (bool(matched_findings) or bool(_LEGAL_CHAT_TERMS_RE.search(q)))
+
+        query_parts = [q]
+        for f in matched_findings[:2]:
+            if f.risk_source != "boilerplate":
+                query_parts.append(f"{f.issue_summary} {f.clause_quote[:180]}")
+        rag_query = " ".join(query_parts)
+
+        if not is_topical or (report is not None and report.legal_system == "US" and not state_override):
+            statutes: list[StatuteSection] = []
+        else:
+            statutes = self.retriever.retrieve(
+                query=rag_query,
+                domain=domain,
+                detected_state=detected_state,
+                top_k=top_k_statutes,
+            )
+
+        if not statutes and not matched_findings:
+            return ChatResponse(
+                answer=(
+                    "I cannot answer this reliably from CivicPulse's indexed Indian statutes or your active agreement. "
+                    "Please ask about Indian rental/employment contract clauses (such as lock-in periods, security deposits, "
+                    "eviction notice, late fees, non-compete restrictions, or arbitration), or upload an agreement first."
+                ),
+                engine=engine_name,
+                grounded=False,
+                disclaimer=LEGAL_DISCLAIMER,
+            )
+
+        clause_context_lines = [
+            f"- {f.clause_id} (Page {f.page_number or '?'}, {f.risk_level.value}): {f.issue_summary} | "
+            f"Explanation: {f.plain_english} | Quote: \"{f.clause_quote[:320]}\""
+            + (f" | Suggested Redline: {f.suggested_redline}" if f.suggested_redline else "")
+            for f in matched_findings
+        ]
+        clause_block = "\n".join(clause_context_lines) if clause_context_lines else "No uploaded agreement clauses matched."
+        statute_block = format_retrieved_context(statutes, max_chars_per_statute=450)
+        state_label = detected_state.title() if detected_state else "Not specified"
+
+        user_prompt = (
+            f"Agreement Domain: {domain}\n"
+            f"Detected State: {state_label}\n\n"
+            f"Uploaded Agreement Clauses:\n{clause_block}\n\n"
+            f"Retrieved Indian Statutes:\n{statute_block}\n\n"
+            f"User Question: {q}"
+        )
+        history_dicts = [{"role": t.role, "content": t.content} for t in (history or [])]
+
+        chat_backend = (
+            self.analyzer
+            if hasattr(self.analyzer, "chat_reply")
+            else (self.chat_analyzer if self.chat_analyzer is not None and hasattr(self.chat_analyzer, "chat_reply") else None)
+        )
+        if chat_backend is not None and isinstance(chat_backend, OllamaAnalyzer):
+            engine_name = f"Qwen ({chat_backend._pick_chat_model()})"
+        elif chat_backend is not None:
+            engine_name = type(chat_backend).__name__.replace("Analyzer", "")
+
+        answer: str | None = None
+        if chat_backend is not None:
+            candidate = chat_backend.chat_reply(_CHAT_SYSTEM_PROMPT, user_prompt, history_dicts)
+            if candidate and _verify_chat_grounding(
+                candidate, statutes, matched_findings, report, detected_state
+            ):
+                answer = candidate
+
+        if not answer:
+            answer = _synthesize_rag_chat_answer(
+                question=q,
+                matched_findings=matched_findings,
+                statutes=statutes,
+                detected_state=detected_state,
+            )
+
+        citations = [
+            CitationRef(
+                act=s.act,
+                section=s.section,
+                verified=True,
+                verification_note="Retrieved from CivicPulse statutory index",
+            )
+            for s in statutes
+        ]
+        return ChatResponse(
+            answer=answer,
+            citations=citations,
+            matched_clauses=[f.clause_id for f in matched_findings],
+            engine=engine_name,
+            grounded=True,
             disclaimer=LEGAL_DISCLAIMER,
         )

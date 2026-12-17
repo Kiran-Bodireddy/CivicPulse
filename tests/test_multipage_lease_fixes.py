@@ -446,3 +446,105 @@ def test_bottom_right_telemetry_toggle_and_css() -> None:
     )
     assert res == "done"
     assert captured and "AUDITING" in captured[0]
+
+
+def test_rag_chatbot_clause_grounding_jurisdiction_and_offtopic() -> None:
+    auditor = AgreementAuditor()
+    report = auditor.audit_text(
+        (
+            "RESIDENTIAL RENTAL AGREEMENT\n"
+            "Bengaluru, Karnataka\n"
+            "2.2 Lock-In Period: Tenant forfeits full deposit plus 6 months rent on early exit, "
+            "while Lessor can terminate on 30 days notice.\n"
+            "9.2 Summary Eviction: Lessor may disconnect water and electricity and change smart-lock codes without court."
+        ),
+        domain_override="rental",
+        state_override="karnataka",
+    )
+
+    clause_ans = auditor.chat("Explain clause C2.2 and why it is risky", report=report)
+    assert clause_ans.grounded is True
+    assert "C2.2" in clause_ans.matched_clauses
+    assert "Karnataka Rent Act, 2001" in clause_ans.answer
+    assert all(c.act != "Model Tenancy Act, 2021" for c in clause_ans.citations)
+
+    statute_ans = auditor.chat("Are post-termination non-compete clauses valid in India?")
+    assert statute_ans.grounded is True
+    assert any(c.act == "Indian Contract Act, 1872" and c.section == "27" for c in statute_ans.citations)
+
+    offtopic = auditor.chat("Who won the FIFA World Cup in 2022?")
+    assert offtopic.grounded is False
+    assert offtopic.citations == []
+
+    gst_query = auditor.chat("What are the GST slabs in India?")
+    assert gst_query.grounded is False
+    assert gst_query.citations == []
+
+    missing_clause = auditor.chat("Explain clause C99", report=report)
+    assert missing_clause.grounded is False
+    assert "not found" in missing_clause.answer.lower()
+
+
+def test_rag_chatbot_blocks_llm_hallucinations() -> None:
+    from civicpulse.auditor import RuleAssistedAnalyzer
+
+    class _HallucinatingAnalyzer(RuleAssistedAnalyzer):
+        def chat_reply(self, system_prompt: str, user_prompt: str, history=None) -> str:
+            return (
+                "Under Section 999 of the California Business Code and the Model Tenancy Act, 2021, "
+                "Clause C99 allows landlord lockouts."
+            )
+
+    auditor = AgreementAuditor(analyzer=_HallucinatingAnalyzer())
+    report = auditor.audit_text(
+        (
+            "RESIDENTIAL RENTAL AGREEMENT\n"
+            "Bengaluru, Karnataka\n"
+            "2.2 Lock-In Period: Tenant forfeits full deposit plus 6 months rent on early exit."
+        ),
+        domain_override="rental",
+        state_override="karnataka",
+    )
+
+    res = auditor.chat("Explain C2.2", report=report)
+    assert res.grounded is True
+    assert "Section 999" not in res.answer
+    assert "California" not in res.answer
+    assert "C99" not in res.answer
+    assert "Karnataka Rent Act, 2001" in res.answer
+
+
+def test_bottom_left_law_chat_dock_and_local_chat_analyzer() -> None:
+    from civicpulse.auditor import RuleAssistedAnalyzer
+
+    css = _build_theme_css("Dark")
+    assert ".st-key-law_chat_panel" in css
+    assert "left: 50%" in css
+    assert ".stButton > button *" in css
+    assert "bottom: 16px" in css
+
+    class _NaturalChatBackend:
+        def chat_reply(self, system_prompt: str, user_prompt: str, history=None) -> str:
+            return (
+                "Clause C2.2 covers residential lease lock-in obligations governed by "
+                "Transfer of Property Act, 1882 Section 105."
+            )
+
+    auditor = AgreementAuditor(
+        analyzer=RuleAssistedAnalyzer(),
+        chat_analyzer=_NaturalChatBackend(),
+    )
+    report = auditor.audit_text(
+        (
+            "RESIDENTIAL RENTAL AGREEMENT\n"
+            "Bengaluru, Karnataka\n"
+            "2.2 Lock-In Period: Mandatory 24-month lock-in where Tenant forfeits full security deposit plus "
+            "six (6) months gross rent on early exit, whereas Lessor may terminate at any time on 30 days notice without penalty."
+        ),
+        domain_override="rental",
+        state_override="karnataka",
+    )
+    res = auditor.chat("Explain C2.2 in simple words", report=report)
+    assert res.grounded is True
+    assert "Transfer of Property Act, 1882 Section 105" in res.answer
+    assert res.engine == "_NaturalChatBackend"

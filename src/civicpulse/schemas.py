@@ -98,3 +98,21 @@ class AuditReport(BaseModel):
     citation_validity_rate: float = 1.0
     quote_grounding_rate: float = 1.0
     disclaimer: str
+
+
+class ChatTurn(BaseModel):
+    """Single conversational turn in the Legal Assistant."""
+
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class ChatResponse(BaseModel):
+    """Grounded RAG chatbot reply backed by retrieved Indian statutes and audit findings."""
+
+    answer: str
+    citations: list[CitationRef] = Field(default_factory=list)
+    matched_clauses: list[str] = Field(default_factory=list)
+    engine: str = "RuleAssisted"
+    grounded: bool = True
+    disclaimer: str

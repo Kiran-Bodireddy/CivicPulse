@@ -23,7 +23,7 @@ from civicpulse.auditor import (
 from civicpulse.config import PROJECT_ROOT
 from civicpulse.pdf_highlighter import annotate_pdf_risks, render_pdf_pages_png
 from civicpulse.rag.loader import SUPPORTED_EXTENSIONS
-from civicpulse.schemas import AuditReport, ClauseFinding, RiskLevel
+from civicpulse.schemas import AuditReport, ChatTurn, ClauseFinding, RiskLevel
 from civicpulse.training.inlegalbert_trainer import DEFAULT_CPU_MODEL_DIR
 
 st.set_page_config(
@@ -158,7 +158,10 @@ def _build_theme_css(theme_name: str) -> str:
     background: {t["sidebar"]} !important;
     border-right: 1.5px solid {t["border"]};
   }}
-  [data-testid="stSidebar"] * {{
+  [data-testid="stSidebar"] label,
+  [data-testid="stSidebar"] label *,
+  [data-testid="stSidebar"] .stMarkdown p,
+  [data-testid="stSidebar"] [data-testid="stWidgetLabel"] * {{
     color: var(--cp-ink);
   }}
   [data-testid="stSidebar"] [data-testid="stSidebarContent"] {{
@@ -193,7 +196,7 @@ def _build_theme_css(theme_name: str) -> str:
     z-index: 1;
     max-width: 1200px;
     padding-top: 3.65rem !important;
-    padding-bottom: 3rem;
+    padding-bottom: 8.5rem !important;
   }}
 
   ::-webkit-scrollbar {{ width: 6px; height: 6px; }}
@@ -203,26 +206,39 @@ def _build_theme_css(theme_name: str) -> str:
 
   /* Pill CTA buttons */
   .stButton > button,
-  .stDownloadButton > button {{
+  .stDownloadButton > button,
+  [data-testid="stFormSubmitButton"] > button {{
     border-radius: 999px !important;
     font-family: var(--kf-sans);
     font-weight: 600;
     font-size: 0.86rem;
-    padding: 0.52rem 1.3rem;
+    padding: 0.52rem 1.25rem;
     border: 1.5px solid {pill_border} !important;
     background: {t["cta_bg"]} !important;
     color: {t["cta_fg"]} !important;
     box-shadow: 3px 3px 0 rgba(0, 0, 0, 0.18);
     transition: transform 0.32s var(--kf-spring), background 0.2s ease, box-shadow 0.25s ease;
   }}
+  .stButton > button *,
+  .stDownloadButton > button *,
+  [data-testid="stFormSubmitButton"] > button * {{
+    color: {t["cta_fg"]} !important;
+  }}
   .stButton > button:hover,
-  .stDownloadButton > button:hover {{
+  .stDownloadButton > button:hover,
+  [data-testid="stFormSubmitButton"] > button:hover {{
     background: var(--cp-accent) !important;
     color: #ffffff !important;
     transform: translate(-1px, -2px);
     box-shadow: 5px 5px 0 rgba(0, 0, 0, 0.22);
   }}
-  .stButton > button:disabled {{
+  .stButton > button:hover *,
+  .stDownloadButton > button:hover *,
+  [data-testid="stFormSubmitButton"] > button:hover * {{
+    color: #ffffff !important;
+  }}
+  .stButton > button:disabled,
+  [data-testid="stFormSubmitButton"] > button:disabled {{
     opacity: 0.38;
     box-shadow: none;
     transform: none;
@@ -799,6 +815,57 @@ def _build_theme_css(theme_name: str) -> str:
     padding: 0.55rem 0.85rem;
     box-shadow: var(--cp-shadow);
   }}
+  .st-key-law_chat_panel {{
+    position: fixed !important;
+    bottom: 16px !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    z-index: 1005 !important;
+    width: min(620px, calc(100vw - 260px)) !important;
+    background: var(--cp-card);
+    border: 1.5px solid var(--cp-border);
+    border-radius: 20px;
+    padding: 0.65rem 0.9rem;
+    box-shadow: var(--cp-shadow-hover);
+  }}
+  @media (min-width: 769px) {{
+    [data-testid="stAppViewContainer"]:has([data-testid="stSidebar"][aria-expanded="true"]) .st-key-law_chat_panel {{
+      left: calc(50% + 140px) !important;
+      width: min(600px, calc(100vw - 560px)) !important;
+    }}
+  }}
+  @media (max-width: 768px) {{
+    .st-key-law_chat_panel {{
+      width: calc(100vw - 28px) !important;
+      left: 50% !important;
+    }}
+  }}
+  .cp-chat-head {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 0.35rem;
+    margin-bottom: 0.35rem;
+    border-bottom: 1px solid {pill_border};
+  }}
+  .cp-chat-title {{
+    font-family: "Instrument Serif", Georgia, serif;
+    font-size: 1.2rem;
+    color: var(--cp-ink);
+    line-height: 1.1;
+  }}
+  .cp-chat-engine {{
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 0.16rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid {pill_border};
+    background: var(--cp-panel);
+    color: var(--cp-ink);
+  }}
   .cp-sys-panel {{
     display: flex;
     flex-direction: column;
@@ -867,13 +934,19 @@ def load_auditor(
     fast_hybrid: bool = True,
     ollama_model: str = "civicpulse-qwen",
 ) -> AgreementAuditor:
+    local_chat_llm: OllamaAnalyzer | None = None
+    if is_ollama_available(model_name="qwen2.5:3b"):
+        local_chat_llm = OllamaAnalyzer(model_name="qwen2.5:3b", fast_hybrid=False)
+    elif is_ollama_available(model_name="civicpulse-qwen"):
+        local_chat_llm = OllamaAnalyzer(model_name="civicpulse-qwen", fast_hybrid=False)
+
     if backend_mode == "CivicPulse-Qwen (Ollama Quantized)":
         return AgreementAuditor(analyzer=OllamaAnalyzer(model_name=ollama_model, fast_hybrid=fast_hybrid))
     if backend_mode == "Qwen2.5-3B LoRA Adapter (Colab / Kaggle)" and adapter_path:
         return AgreementAuditor(analyzer=HFLoraAnalyzer(adapter_path, fast_hybrid=fast_hybrid))
     if backend_mode == "Fine-Tuned InLegalBERT (Local CPU)" and DEFAULT_CPU_MODEL_DIR.exists():
-        return AgreementAuditor(analyzer=InLegalBERTAnalyzer(DEFAULT_CPU_MODEL_DIR))
-    return AgreementAuditor()
+        return AgreementAuditor(analyzer=InLegalBERTAnalyzer(DEFAULT_CPU_MODEL_DIR), chat_analyzer=local_chat_llm)
+    return AgreementAuditor(chat_analyzer=local_chat_llm)
 
 
 @st.cache_data(show_spinner=False)
@@ -1509,7 +1582,17 @@ def _render_idle_telemetry_fragment(analyzer: object | None) -> None:
 def main() -> None:
     if "dark_mode" not in st.session_state:
         st.session_state["dark_mode"] = False
+    if "show_law_chat" not in st.session_state:
+        st.session_state["show_law_chat"] = False
+    if "chat_history" not in st.session_state:
+        st.session_state["chat_history"] = []
     selected_theme = "Dark" if st.session_state["dark_mode"] else "Light"
+
+    dock = st.container(key="sys_monitor_dock")
+    with dock:
+        idle_dock_slot = st.container()
+        telemetry_live_slot = st.empty()
+        show_sys = st.toggle("CPU / GPU", key="show_sys_monitor")
 
     with st.sidebar:
         cpu_trained = DEFAULT_CPU_MODEL_DIR.exists()
@@ -1577,6 +1660,7 @@ def main() -> None:
             if st.button("New Audit", use_container_width=True):
                 st.session_state["last_report"] = None
                 st.session_state["uploaded_pdf_bytes"] = None
+                st.session_state["chat_history"] = []
                 st.rerun()
 
     col_hero, col_mode = st.columns([6, 1.1], vertical_alignment="top")
@@ -1599,11 +1683,138 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
-    dock = st.container(key="sys_monitor_dock")
-    with dock:
-        idle_dock_slot = st.container()
-        telemetry_live_slot = st.empty()
-        show_sys = st.toggle("CPU / GPU", key="show_sys_monitor")
+    active_report = st.session_state.get("last_report")
+    chat_domain_val = None if domain_opt == "auto" else domain_opt
+    chat_state_val = state_opt.strip().lower() or None
+
+    with st.container(key="law_chat_panel"):
+        chat_backend = getattr(auditor, "chat_analyzer", None) or (
+            auditor.analyzer if hasattr(auditor.analyzer, "chat_reply") else None
+        )
+        if isinstance(chat_backend, OllamaAnalyzer):
+            chat_engine_lbl = f"Qwen ({chat_backend._pick_chat_model()})"
+        elif chat_backend is not None:
+            chat_engine_lbl = type(chat_backend).__name__.replace("Analyzer", "")
+        else:
+            chat_engine_lbl = "RAG Grounded"
+
+        pending_question: str | None = None
+
+        if st.session_state["show_law_chat"]:
+            st.markdown(
+                f'<div class="cp-chat-head">'
+                f'<span class="cp-chat-title">Legal Assistant</span>'
+                f'<span class="cp-chat-engine">{html.escape(chat_engine_lbl)}</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            c_ctx, c_clr, c_cls = st.columns([3.8, 1.0, 1.0], vertical_alignment="center")
+            with c_ctx:
+                ctx_msg = (
+                    f"{active_report.agreement_domain.title()} / {(active_report.detected_state or 'Central').title()} "
+                    f"({len(active_report.findings)} clauses) + {len(auditor.statutes)} statutes"
+                    if active_report is not None
+                    else f"{len(auditor.statutes)} Indian statutes (Rental & Employment only)"
+                )
+                st.markdown(f'<div class="cp-sys-sub">{html.escape(ctx_msg)}</div>', unsafe_allow_html=True)
+            with c_clr:
+                if st.button("Clear", key="clear_chat_btn", use_container_width=True):
+                    st.session_state["chat_history"] = []
+                    st.rerun()
+            with c_cls:
+                if st.button("Hide", key="close_chat_panel_btn", use_container_width=True):
+                    st.session_state["show_law_chat"] = False
+                    st.rerun()
+
+            quick_prompts = (
+                [
+                    ("Highest risks", "What are the highest risk clauses?"),
+                    ("Counter-proposals", "Summarize key counter-proposals"),
+                    ("State laws", "Which state laws apply here?"),
+                ]
+                if active_report is not None
+                else [
+                    ("Non-competes", "Are post-termination non-competes valid in India?"),
+                    ("Utility cutoff", "Can a landlord cut off utilities for unpaid rent?"),
+                    ("Entry notice", "What notice is required for landlord inspection?"),
+                ]
+            )
+            qp_cols = st.columns(3)
+            for idx, (short_lbl, full_q) in enumerate(quick_prompts):
+                if qp_cols[idx].button(short_lbl, key=f"quick_chat_{idx}", use_container_width=True):
+                    pending_question = full_q
+
+            msg_box = st.container(height=250)
+            with msg_box:
+                if not st.session_state["chat_history"]:
+                    st.caption("Ask about clauses in your agreement or Indian rental/employment statutes.")
+                for msg in st.session_state["chat_history"]:
+                    with st.chat_message(msg["role"]):
+                        st.markdown(msg["content"])
+                        if msg["role"] == "assistant":
+                            badges: list[str] = []
+                            for cid in msg.get("matched_clauses", []):
+                                badges.append(f'<span class="cp-cit">Clause {html.escape(cid)}</span>')
+                            for cit in msg.get("citations", []):
+                                badges.append(
+                                    f'<span class="cp-cit">{html.escape(cit["act"])} | Sec. {html.escape(cit["section"])} [VERIFIED]</span>'
+                                )
+                            if badges:
+                                st.markdown("".join(badges), unsafe_allow_html=True)
+
+        c_bar, c_tog = st.columns([5.2, 1.2], vertical_alignment="center")
+        with c_bar:
+            with st.form("legal_chat_form", clear_on_submit=True, border=False):
+                c_q, c_ask = st.columns([4.2, 1.3], vertical_alignment="center")
+                with c_q:
+                    user_q = st.text_input(
+                        "Ask CivicPulse",
+                        placeholder="Ask Legal Assistant about your agreement or Indian law...",
+                        label_visibility="collapsed",
+                    )
+                with c_ask:
+                    ask_submitted = st.form_submit_button(
+                        "Ask", icon=":material/balance:", type="primary", use_container_width=True
+                    )
+        with c_tog:
+            tog_lbl = "Hide" if st.session_state["show_law_chat"] else "History"
+            if st.button(tog_lbl, key="toggle_law_chat", use_container_width=True):
+                st.session_state["show_law_chat"] = not st.session_state["show_law_chat"]
+                st.rerun()
+
+        if ask_submitted and user_q.strip():
+            pending_question = user_q.strip()
+
+        if pending_question:
+            st.session_state["show_law_chat"] = True
+            prior_turns = [
+                ChatTurn(role=m["role"], content=m["content"])
+                for m in st.session_state["chat_history"]
+                if m.get("role") in ("user", "assistant")
+            ]
+            with st.spinner("Generating RAG reply..."):
+                chat_res = _run_audit_with_live_telemetry(
+                    auditor.analyzer,
+                    lambda: auditor.chat(
+                        question=pending_question,
+                        report=active_report,
+                        history=prior_turns,
+                        domain_override=chat_domain_val,
+                        state_override=chat_state_val,
+                    ),
+                    telemetry_slot=telemetry_live_slot,
+                    show_telemetry=show_sys,
+                )
+            st.session_state["chat_history"].append({"role": "user", "content": pending_question})
+            st.session_state["chat_history"].append(
+                {
+                    "role": "assistant",
+                    "content": chat_res.answer,
+                    "matched_clauses": chat_res.matched_clauses,
+                    "citations": [{"act": c.act, "section": c.section} for c in chat_res.citations],
+                }
+            )
+            st.rerun()
 
     tab_audit, tab_statutes = st.tabs(["Audit Workspace", "Statute Corpus"])
 

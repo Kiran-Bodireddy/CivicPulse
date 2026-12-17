@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -1173,6 +1174,7 @@ class HFLoraAnalyzer:
         self.fast_hybrid = fast_hybrid
         self.tokenizer = None
         self.model = None
+        self._load_lock = threading.Lock()
         self._bert_gate: InLegalBERTAnalyzer | None = (
             InLegalBERTAnalyzer(DEFAULT_CPU_MODEL_DIR)
             if fast_hybrid and (DEFAULT_CPU_MODEL_DIR / "model_state.pt").exists()
@@ -1184,23 +1186,38 @@ class HFLoraAnalyzer:
     def _ensure_model_loaded(self) -> None:
         if self.model is not None and self.tokenizer is not None:
             return
-        import torch
-        from peft import PeftModel
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        with self._load_lock:
+            if self.model is not None and self.tokenizer is not None:
+                return
+            import torch
+            from peft import PeftModel
+            from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        if not torch.cuda.is_available():
-            torch.set_num_threads(min(8, os.cpu_count() or 8))
+            use_cuda = torch.cuda.is_available()
+            if not use_cuda:
+                torch.set_num_threads(min(8, os.cpu_count() or 8))
 
-        self.tokenizer = AutoTokenizer.from_pretrained(self.base_model_id)
-        cpu_dtype = torch.bfloat16
-        base = AutoModelForCausalLM.from_pretrained(
-            self.base_model_id,
-            dtype=torch.float16 if torch.cuda.is_available() else cpu_dtype,
-            device_map="auto" if torch.cuda.is_available() else None,
-        )
-        peft_model = PeftModel.from_pretrained(base, self.adapter_path)
-        self.model = peft_model.merge_and_unload()
-        self.model.eval()
+            self.tokenizer = AutoTokenizer.from_pretrained(self.base_model_id)
+            model_dtype = torch.float16 if use_cuda else torch.bfloat16
+            # Disable accelerate meta-tensor dispatch (`device_map="auto"` / `low_cpu_mem_usage=True`)
+            # so tied weights like lm_head never remain on `meta` after `merge_and_unload()`.
+            base = AutoModelForCausalLM.from_pretrained(
+                self.base_model_id,
+                dtype=model_dtype,
+                low_cpu_mem_usage=False,
+            )
+            peft_model = PeftModel.from_pretrained(
+                base,
+                self.adapter_path,
+                low_cpu_mem_usage=False,
+            )
+            merged = peft_model.merge_and_unload()
+            if hasattr(merged, "tie_weights"):
+                merged.tie_weights()
+            if use_cuda:
+                merged = merged.to("cuda:0")
+            merged.eval()
+            self.model = merged
 
     def analyze_clause(
         self,
@@ -1236,13 +1253,14 @@ class HFLoraAnalyzer:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
         ]
+        model_device = next(self.model.parameters()).device
         encoded = self.tokenizer.apply_chat_template(
             messages, tokenize=True, add_generation_prompt=True, return_tensors="pt"
         )
         if isinstance(encoded, torch.Tensor):
-            gen_inputs = {"input_ids": encoded.to(self.model.device)}
+            gen_inputs = {"input_ids": encoded.to(model_device)}
         else:
-            encoded = encoded.to(self.model.device)
+            encoded = encoded.to(model_device)
             gen_inputs = dict(encoded)
         prompt_len = gen_inputs["input_ids"].shape[-1]
 
@@ -1285,13 +1303,14 @@ class HFLoraAnalyzer:
                 msgs.append({"role": role, "content": content[:800]})
         msgs.append({"role": "user", "content": user_prompt})
 
+        model_device = next(self.model.parameters()).device
         encoded = self.tokenizer.apply_chat_template(
             msgs, tokenize=True, add_generation_prompt=True, return_tensors="pt"
         )
         if isinstance(encoded, torch.Tensor):
-            gen_inputs = {"input_ids": encoded.to(self.model.device)}
+            gen_inputs = {"input_ids": encoded.to(model_device)}
         else:
-            encoded = encoded.to(self.model.device)
+            encoded = encoded.to(model_device)
             gen_inputs = dict(encoded)
         prompt_len = gen_inputs["input_ids"].shape[-1]
 

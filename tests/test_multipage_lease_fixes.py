@@ -548,3 +548,51 @@ def test_bottom_left_law_chat_dock_and_local_chat_analyzer() -> None:
     assert res.grounded is True
     assert "Transfer of Property Act, 1882 Section 105" in res.answer
     assert res.engine == "_NaturalChatBackend"
+
+
+def test_hflora_avoids_meta_tensor_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+    import torch
+
+    calls: dict[str, object] = {}
+
+    class _FakeMerged:
+        def tie_weights(self) -> None:
+            calls["tied"] = True
+
+        def to(self, dev: str):
+            calls["moved_to"] = dev
+            return self
+
+        def eval(self) -> None:
+            calls["eval"] = True
+
+    class _FakePeft:
+        def merge_and_unload(self):
+            return _FakeMerged()
+
+    fake_tf = types.SimpleNamespace(
+        AutoTokenizer=types.SimpleNamespace(from_pretrained=lambda *a, **k: object()),
+        AutoModelForCausalLM=types.SimpleNamespace(
+            from_pretrained=lambda *a, **k: calls.__setitem__("base_kwargs", k) or object()
+        ),
+    )
+    fake_peft = types.SimpleNamespace(
+        PeftModel=types.SimpleNamespace(
+            from_pretrained=lambda *a, **k: calls.__setitem__("peft_kwargs", k) or _FakePeft()
+        )
+    )
+    monkeypatch.setitem(sys.modules, "transformers", fake_tf)
+    monkeypatch.setitem(sys.modules, "peft", fake_peft)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    analyzer = HFLoraAnalyzer("./dummy-adapter", fast_hybrid=True)
+    analyzer._ensure_model_loaded()
+
+    assert calls["base_kwargs"].get("low_cpu_mem_usage") is False
+    assert "device_map" not in calls["base_kwargs"]
+    assert calls["peft_kwargs"].get("low_cpu_mem_usage") is False
+    assert calls["tied"] is True
+    assert calls["moved_to"] == "cuda:0"
+    assert calls["eval"] is True
